@@ -68,6 +68,42 @@ async def test_get_root_frontend_has_search_and_no_embedded_player():
 
 
 @pytest.mark.anyio
+async def test_get_root_has_cookies_info_text_and_no_cookie_input_or_upload():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/")
+        assert response.status_code == 200
+        html = response.text
+
+    # Texto informativo pt-BR sobre cookies como último recurso opcional de servidor (UI-01, RF-10)
+    normalized = " ".join(html.split())
+    assert "último recurso opcional" in normalized
+    assert "servidor" in normalized
+    assert "conta Google separada" in normalized
+    assert "nunca a sua conta principal" in normalized
+
+    # Apenas texto: sem formulário, input, upload ou endpoint de cookies na SPA
+    import re
+    lower = html.lower()
+    assert "/api/cookies" not in lower
+    assert 'id="cookies-form"' not in lower
+    assert 'id="cookies-file"' not in lower
+    assert 'id="cookies-status"' not in lower
+    assert 'type="file"' not in lower
+    assert 'enctype="multipart/form-data"' not in lower
+    assert not re.search(
+        r"<input[^>]*(cookie|file)[^>]*>",
+        lower,
+    )
+    # Nenhum input/textarea/button associado a cookies fora do bloco apenas textual
+    info_block = html.split('id="cookies-info"', 1)[1].split("</div>", 1)[0]
+    assert "<form" not in info_block.lower()
+    assert "<input" not in info_block.lower()
+    assert "<button" not in info_block.lower()
+    assert "<textarea" not in info_block.lower()
+    assert "<select" not in info_block.lower()
+
+
+@pytest.mark.anyio
 async def test_convert_invalid_payload():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # Invalid format

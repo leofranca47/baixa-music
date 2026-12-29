@@ -9,7 +9,7 @@ Aplicação web local minimalista (FastAPI + HTML5/Tailwind CSS) para baixar e e
 - **Interface Intuitiva:** Página única limpa com Tailwind CSS, feedback visual de processamento (spinner/status) e download automático imediato.
 - **Ciclo de Vida Limpo:** Os arquivos temporários são armazenados em diretórios temporários isolados e excluídos automaticamente após o término do streaming de download pelo navegador.
 - **Segurança:** Execução de subprocessos com lista explícita de argumentos (`asyncio.create_subprocess_exec`) sem shell (`shell=False`), prevenindo injeção de comandos.
-- **Autenticação Opcional via Cookies:** Se existir um arquivo de cookies do YouTube (Netscape format), ele é repassado ao yt-dlp com `--cookies`, contornando bot-check/403 em IPs de datacenter.
+- **Download proxy-only por padrão:** Com `BAIXA_PROXY_URL` configurada, conteúdo geral baixa sem cookies; cookies ficam como último recurso opcional de servidor para casos específicos (música de gravadora bloqueada por DRM).
 
 ---
 
@@ -37,15 +37,25 @@ automaticamente em 127.0.0.1:4416 e o app força a negociação com
 `youtube:fetch_pot=always`. Sem o container no ar o site ainda funciona, mas vídeos
 protegidos por bot-check falham.
 
-### Cookies do YouTube (necessário para vídeos com bot-check)
+### Cookies do YouTube (último recurso opcional de servidor)
 
-Mesmo com PO token, o YouTube pode exigir sessão logada para vídeos específicos
-a partir de IPs de datacenter. Exporte os cookies de uma sessão logada com uma
-extensão como "Get cookies.txt LOCALLY" e configure `BAIXA_COOKIES_FILE`
+O fluxo padrão de produção é **proxy-only** (proxy + PO token, sem cookies):
+conteúdo geral baixa sem cookies. Cookies são um **último recurso opcional de
+servidor**, necessário apenas para música de gravadora bloqueada por DRM
+(limitação upstream do YouTube — issue
+[yt-dlp #12563](https://github.com/yt-dlp/yt-dlp/issues/12563)): nesses casos,
+exporte os cookies de uma sessão logada com uma extensão como
+"Get cookies.txt LOCALLY" e configure `BAIXA_COOKIES_FILE`
 (ver [Variáveis de ambiente](#variáveis-de-ambiente)). O arquivo é lido a cada
-conversão — atualizar o conteúdo não exige restart. Também é possível enviar o
-`cookies.txt` pela interface web (`POST /api/cookies`), que valida a sessão
-logada antes de gravar.
+conversão — atualizar o conteúdo não exige restart.
+
+> **Importante:** ao exportar cookies, use sempre uma **conta Google separada**,
+> nunca a sua conta principal.
+
+Cookies são configurados **exclusivamente no servidor** (variável de ambiente
+`BAIXA_COOKIES_FILE` + arquivo fora do repositório). **Não existe** upload de
+cookies pela interface web nem rota HTTP para isso — a antiga rota
+`POST /api/cookies` foi removida e retorna `404`.
 
 Cookies expirados/rotacionados geram apenas um warning e o download segue anônimo.
 
@@ -56,12 +66,15 @@ Cookies expirados/rotacionados geram apenas um warning e o download segue anôni
 O comportamento de produção é controlado por variáveis de ambiente opcionais —
 nenhuma é obrigatória para o funcionamento local.
 
-### `BAIXA_COOKIES_FILE`
+### `BAIXA_COOKIES_FILE` (fallback opcional de servidor)
 
 Caminho do arquivo `cookies.txt` (formato Netscape) exportado de uma sessão
-**logada** no YouTube. Quando definida e o arquivo existir, o comando do yt-dlp
-recebe `--cookies <caminho>`. Quando ausente, nenhuma flag de cookies é passada
-(fluxo local permanece inalterado).
+**logada** no YouTube. É um **último recurso opcional de servidor**, fora do
+caminho padrão proxy-only: configure apenas quando precisar baixar música de
+gravadora bloqueada por DRM (issue yt-dlp #12563). Quando definida e o arquivo
+existir, o comando do yt-dlp recebe `--cookies <caminho>`; quando ausente,
+nenhuma flag de cookies é passada (fluxo padrão proxy-only). Use sempre uma
+**conta Google separada**, nunca a principal.
 
 **Onde colocar o arquivo (regras de segurança — RNF-03):**
 
@@ -77,7 +90,8 @@ recebe `--cookies <caminho>`. Quando ausente, nenhuma flag de cookies é passada
 
 **Como exportar do navegador:**
 
-1. Faça login no YouTube no navegador.
+1. Faça login no YouTube no navegador com uma **conta Google separada**
+   (nunca a conta principal).
 2. Instale uma extensão de exportação de cookies em formato Netscape, como
    **"Get cookies.txt LOCALLY"** (Chrome/Edge/Firefox).
 3. Estando em `https://www.youtube.com`, exporte os cookies para um arquivo
@@ -98,15 +112,44 @@ para o contexto do diagnóstico na VPS.
 
 URL de proxy HTTP/HTTPS/SOCKS usada pelo yt-dlp (`--proxy <url>`). **Desligada
 por padrão**: quando a variável não existe, nenhum proxy é utilizado. Exemplo
-(somente se um proxy já aprovado estiver disponível):
+genérico:
 
 ```bash
 export BAIXA_PROXY_URL=http://127.0.0.1:8080
 ```
 
-> **Proxy pago só com aprovação.** Nenhum proxy pago é contratado ou
-> configurado pelo projeto; o suporte existe apenas para uso futuro mediante
-> aprovação explícita do responsável.
+**Padrão para proxy residencial DataImpulse (produção):** a sessão fixa e o
+país ficam **embutidos diretamente na URL**, no login do proxy — o app recebe a
+`BAIXA_PROXY_URL` integral e verbatim, sem código de composição de sessão/país
+(a composição é feita no deploy, no drop-in systemd):
+
+```text
+LOGIN__cr.<país>;sessid-<id>:SENHA@gw.dataimpulse.com:823
+```
+
+- `__cr.br` (ou outro país) seleciona o país do IP de saída; `sessid-<id>` fixa
+  a sessão (IP sticky durante o download).
+- Exemplo completo de valor no deploy (nunca commitar a senha):
+  `BAIXA_PROXY_URL=http://LOGIN__cr.br;sessid.<id>:SENHA@gw.dataimpulse.com:823`
+- A URL é repassada integralmente ao yt-dlp (`--proxy`) e nunca aparece em logs
+  ou respostas HTTP (RNF-01).
+
+### `BAIXA_PLAYER_CLIENTS`
+
+Conjunto de player clients do YouTube repassado ao `--extractor-args` do yt-dlp,
+no formato `youtube:player_client=<valor>;fetch_pot=always`. **Opcional
+(opt-in)**: quando ausente, o default é `tv,android,web` — idêntico ao
+comportamento padrão. `fetch_pot=always` permanece sempre concatenado
+(incondicional) e há uma única nova variável de ambiente nesta feature.
+
+```bash
+# Exemplo: testar clientes alternativos (um conjunto por deploy)
+export BAIXA_PLAYER_CLIENTS=web_safari,mweb
+```
+
+Efeito: altera apenas o `player_client` usado na extração; proxy, cookies e
+demais flags não mudam. Para reverter ao padrão, basta remover a variável e
+reiniciar o serviço.
 
 ### Atualização periódica do yt-dlp
 
@@ -134,21 +177,28 @@ Detalhes completos em
 ### Watchdog de cookies (alerta no Telegram)
 
 Na VPS, um watchdog executa um download de teste a cada 6 horas com a mesma
-configuração do app (proxy + cookies). Em caso de falha (cookie invalidado,
-DRM experiment, bot-check ou outro erro), notifica o operador via Telegram com
-diagnóstico e passo a passo; em sucesso, fica silencioso. Veja o guia completo
-de variáveis de ambiente, categorias e instalação do cron em
+configuração de download do app (proxy + PO token; sem cookies no fluxo
+padrão). Após a reconfiguração para proxy-only, o `BAIXA_WATCHDOG_TEST_URL`
+aponta para **conteúdo geral** (não música de gravadora), o watchdog possui
+**env próprio** em `watchdog.env` e **não depende do `cookies.txt` do app**
+(aponta `BAIXA_COOKIES_FILE` para um caminho dedicado inexistente). Em caso de
+falha, notifica o operador via Telegram com diagnóstico e passo a passo; em
+sucesso, fica silencioso. Veja o guia completo de variáveis de ambiente,
+categorias e instalação do cron em
 [docs/cookies-watchdog.md](docs/cookies-watchdog.md).
 
 ### Ações manuais necessárias do Leonardo
 
-1. **Cookies (se a VPS voltar a pedir login em vídeos):** exportar o
-   `cookies.txt` logado no YouTube e salvá-lo fora do repositório (ex.:
+1. **Cookies (último recurso opcional de servidor — só para música de gravadora
+   bloqueada por DRM):** exportar o `cookies.txt` de uma **conta Google
+   separada** (nunca a principal) e salvá-lo fora do repositório (ex.:
    `/opt/projects/baixa-music/cookies.txt`), aplicar `chmod 600` e definir
    `BAIXA_COOKIES_FILE` no ambiente do `baixa-music.service`; reiniciar o
-   serviço para carregar a variável.
-2. **Proxy (opcional, desligado por padrão):** só definir `BAIXA_PROXY_URL` se
-   houver um proxy aprovado; não contratar proxy pago sem aprovação.
+   serviço para carregar a variável. Não há upload pela interface web (rota
+   `POST /api/cookies` removida, retorna `404`).
+2. **Proxy (produção):** definir `BAIXA_PROXY_URL` no deploy com sessão fixa +
+   país embutidos no login (`LOGIN__cr.<país>;sessid-<id>:SENHA@gw.dataimpulse.com:823`);
+   a composição é feita no deploy, sem código de composição no app.
 3. **Confirmar o cron:** verificar que `/etc/cron.d/baixa-ytdlp-update` está
    ativo e que o `cron` está rodando na VPS (já instalado em T03).
 4. **Deploy:** manter **um único worker** do uvicorn (o store de tarefas é em
@@ -230,5 +280,7 @@ O projeto usa o orquestrador de fases **ralph** para implementação automática
   `completed`; `error_message` (mensagem amigável pt-BR) só em `failed`;
   retorna `404` para `task_id` desconhecido.
 - `GET /api/download/{task_id}`: Faz o streaming do arquivo final para download no navegador e agenda a exclusão do arquivo temporário (apenas para tarefas `completed`).
-- `POST /api/cookies`: Recebe e valida um `cookies.txt` do YouTube enviado pela interface.
+
+> `POST /api/cookies` foi **removido** (retorna `404`). Cookies são configurados
+> exclusivamente no servidor via `BAIXA_COOKIES_FILE`.
 # baixa-music
