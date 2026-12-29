@@ -96,3 +96,43 @@ Saída (idêntica ao baseline de T01):
 1be01884a939e6d9b2aa8ea7bb6581025740d283435356382c2ffd4dc03b7030  requirements.txt
 d519cf350584983132931b08391d034882c1c2e5467c3afbaef8977181e00177  pytest.ini
 ```
+
+## (f) Deploy na VPS `baixa-vps` (T09 — RF-06)
+
+Data: 2026-12-29
+
+- `git push origin main`: commit `bdb04f9` publicado (fast-forward `e135438..bdb04f9`).
+- VPS `baixa-vps` (`root@2.24.101.80`), `/opt/projects/baixa-music`: `git pull --ff-only` aplicou `bdb04f9` (working tree limpo).
+- `test ! -f /opt/projects/baixa-music/app/static/ads.txt` → **verdadeiro** (`ads.txt ausente`).
+- Unit systemd existente: `/etc/systemd/system/baixa-music.service` — `ExecStart=/opt/projects/baixa-music/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 9005` (default 1 worker, sem `--workers`).
+- `systemctl restart baixa-music.service` → `Active: active (running)`, `Main PID: 2282720 (uvicorn)`, `Tasks: 1` (1 worker), sem erro de import.
+- Journal de startup:
+
+```text
+Dec 29 12:50:29 srv1674031 systemd[1]: Started baixa-music.service - Baixa Music - YouTube Audio Downloader.
+Dec 29 12:50:29 srv1674031 uvicorn[2282720]: INFO:     Started server process [2282720]
+Dec 29 12:50:29 srv1674031 uvicorn[2282720]: INFO:     Waiting for application startup.
+Dec 29 12:50:29 srv1674031 uvicorn[2282720]: INFO:     Application startup complete.
+Dec 29 12:50:29 srv1674031 uvicorn[2282720]: INFO:     Uvicorn running on http://127.0.0.1:9005 (Press CTRL+C to quit)
+```
+
+## (g) Smoke tests de produção — https://baixa.lgfsoft.com.br (T10 — RF-06, CT-01)
+
+Data: 2026-12-29
+
+```sh
+curl -s -o /dev/null -w '%{http_code}' https://baixa.lgfsoft.com.br/ads.txt
+# 404
+
+curl -s https://baixa.lgfsoft.com.br/ | grep -ciE 'googlesyndication|ca-pub-2371359565933407'
+# 0
+
+curl -s -o /dev/null -w '%{http_code}' https://baixa.lgfsoft.com.br/
+# 200
+
+curl -s https://baixa.lgfsoft.com.br/ads.txt
+# {"detail":"Not Found"}
+```
+
+- `test ! -f /opt/projects/baixa-music/app/static/ads.txt` na VPS → **verdadeiro**.
+- Resultado: `/ads.txt` responde **404** com corpo JSON padrão do FastAPI `{"detail":"Not Found"}` (CT-01); corpo da home sem `googlesyndication` e sem `ca-pub-2371359565933407`; home responde **200**; `ads.txt` ausente na VPS. Nenhuma regra seletiva de Caddy para `/ads.txt` foi necessária (404 veio do próprio app).
