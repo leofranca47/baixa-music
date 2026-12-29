@@ -195,6 +195,21 @@
       statusDesc.textContent = desc;
     }
 
+    const FRIENDLY_ERROR_MESSAGE = 'Não foi possível baixar este vídeo agora. Tente outro link.';
+    const STATUS_POLL_INTERVAL_MS = 1500;
+
+    function wait(ms) {
+      return new Promise((resolve) => setTimeout(resolve, ms));
+    }
+
+    function triggerAutoDownload(downloadUrl) {
+      const downloadLink = document.createElement('a');
+      downloadLink.href = downloadUrl;
+      document.body.appendChild(downloadLink);
+      downloadLink.click();
+      document.body.removeChild(downloadLink);
+    }
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const url = urlInput.value.trim();
@@ -212,25 +227,50 @@
           body: JSON.stringify({ url: url, format: selectedFormat })
         });
 
-        const data = await response.json();
+        let data = null;
+        try {
+          data = await response.json();
+        } catch (parseErr) {
+          data = null;
+        }
 
-        if (!response.ok) {
-          const errorMsg = data.detail || 'Ocorreu um erro ao processar o vídeo.';
-          showStatus('error', 'Falha na Conversão', errorMsg);
+        if (!response.ok || !data || !data.task_id) {
+          showStatus('error', 'Falha na Conversão', FRIENDLY_ERROR_MESSAGE);
           return;
         }
 
-        showStatus('success', 'Conversão Concluída!', `Título: ${data.title} (${data.format.toUpperCase()})`, data.download_url);
+        const statusUrl = data.status_url || `/api/status/${data.task_id}`;
+        let statusData = null;
 
-        // Dispara download automaticamente
-        const downloadLink = document.createElement('a');
-        downloadLink.href = data.download_url;
-        document.body.appendChild(downloadLink);
-        downloadLink.click();
-        document.body.removeChild(downloadLink);
+        while (true) {
+          const statusResponse = await fetch(statusUrl);
+          if (!statusResponse.ok) {
+            showStatus('error', 'Falha na Conversão', FRIENDLY_ERROR_MESSAGE);
+            return;
+          }
 
+          statusData = await statusResponse.json();
+
+          if (statusData.status === 'completed') {
+            if (!statusData.download_url) {
+              showStatus('error', 'Falha na Conversão', FRIENDLY_ERROR_MESSAGE);
+              return;
+            }
+            showStatus('success', 'Conversão Concluída!', 'Seu áudio está pronto para baixar.', statusData.download_url);
+            triggerAutoDownload(statusData.download_url);
+            return;
+          }
+
+          if (statusData.status === 'failed') {
+            showStatus('error', 'Falha na Conversão', FRIENDLY_ERROR_MESSAGE);
+            return;
+          }
+
+          showStatus('loading', 'Processando com yt-dlp e ffmpeg', 'Status: processando...');
+          await wait(STATUS_POLL_INTERVAL_MS);
+        }
       } catch (err) {
-        showStatus('error', 'Erro de Conexão', 'Não foi possível conectar ao servidor local.');
+        showStatus('error', 'Falha na Conversão', FRIENDLY_ERROR_MESSAGE);
       } finally {
         setLoading(false);
       }
