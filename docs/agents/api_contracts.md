@@ -9,17 +9,16 @@
 | Method | Path | Auth | Success | Errors |
 |---|---|---|---|---|
 | GET/HEAD | `/` | nenhuma | 200 HTML (lê `app/static/index.html`) | 404 "Interface web não encontrada." |
-| GET | `/ads.txt` | nenhuma | 200 text/plain | — (fallback da constante) |
 | POST | `/api/convert` | nenhuma | 202 JSON | 422 payload inválido |
+| GET | `/api/search?q=` | nenhuma | 200 JSON | 422 termo vazio/>200 chars; 502 erro yt-dlp; 504 timeout 30s |
 | GET | `/api/status/{task_id}` | nenhuma | 200 JSON | 404 "Tarefa não encontrada." |
 | GET | `/api/download/{task_id}` | nenhuma | 200 FileResponse attachment | 404 "Arquivo não encontrado ou já expirado." / "Arquivo físico não encontrado em disco." |
-| POST | `/api/cookies` | nenhuma | 200 JSON | 413 >100KB; 422 formato inválido |
 
-Fonte: `app/main.py:71-221`. Mount adicional: `/static` → `StaticFiles(directory=app/static)` (`app/main.py:65-66`).
+Rotas REMOVIDAS: `POST /api/cookies` (retorna 404 — travado por `test_upload_cookies_route_removed_returns_404`, `tests/test_api.py:671`) e `GET /ads.txt`. Fonte: `app/main.py:77-242`. Mount adicional: `/static` → `StaticFiles(directory=app/static)` (`app/main.py:74-75`).
 
 ### POST /api/convert
 - Request: `{url: HttpUrl (http:// ou https://), format: "mp3"|"m4a"|"wav" (default "mp3")}` — validado por `ConvertRequest` (`app/schemas.py:19-31`); 422 automático do FastAPI em payload inválido.
-- Response 202 (`ConvertAcceptedResponse`, `app/schemas.py:34-37`).
+- Response 202 (`ConvertAcceptedResponse`, `app/schemas.py:34-37`); dispara `_run_download_task` via `asyncio.create_task` com referência forte em `_background_tasks` (`app/main.py:139-141`).
 
 ```json
 {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "format": "mp3"}
@@ -29,9 +28,32 @@ Fonte: `app/main.py:71-221`. Mount adicional: `/static` → `StaticFiles(directo
 {"task_id": "3f9c2b1a-4d5e-6f7a-8b9c-0d1e2f3a4b5c", "status_url": "/api/status/3f9c2b1a-4d5e-6f7a-8b9c-0d1e2f3a4b5c"}
 ```
 
+### GET /api/search?q={termo}
+- Termo: strip; vazio/whitespace → 422 `SEARCH_EMPTY_TERM_MESSAGE` ("Digite um termo para buscar."); >200 chars → 422 `SEARCH_TERM_TOO_LONG_MESSAGE` (`app/main.py:157-161`).
+- Erros: yt-dlp falha → 502 `SEARCH_ERROR_MESSAGE`; timeout 30s (stderr/`str(exc)` contém "timeout"/"tempo limite") → 504 `SEARCH_TIMEOUT_MESSAGE` (`app/main.py:148-151,165-179`).
+- Response 200 (`SearchResponse`, `app/schemas.py:67-69`): `resultados` = 0..10 itens de `SearchResult` (`app/schemas.py:56-64`), truncado a 10 (`app/main.py:182`).
+
+```json
+{
+  "resultados": [
+    {
+      "video_id": "jNQXAC9IVRw",
+      "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+      "titulo": "Me at the zoo",
+      "canal": "jawed",
+      "duracao_segundos": 19,
+      "thumbnail_url": "https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg",
+      "visualizacoes": null
+    }
+  ]
+}
+```
+
+(Payload derivado de `test_search_response_schema`, `tests/test_api.py:238-259`.)
+
 ### GET /api/status/{task_id}
-- Response 200 (`TaskStatusResponse` com `response_model_exclude_none`, `app/main.py:153-176`; invariante em `app/schemas.py:47-53`): `download_url` só quando `completed`; `error_message` só quando `failed`.
-- `error_message` em falha é sempre `FRIENDLY_ERROR_MESSAGE` (`app/main.py:167-169`).
+- Response 200 (`TaskStatusResponse` com `response_model_exclude_none`, `app/main.py:186-209`; invariante em `app/schemas.py:47-53`): `download_url` só quando `completed`; `error_message` só quando `failed`.
+- `error_message` em falha é sempre `FRIENDLY_ERROR_MESSAGE` (`app/main.py:56,201-202`).
 
 ```json
 {"task_id": "3f9c2b1a-4d5e-6f7a-8b9c-0d1e2f3a4b5c", "status": "completed", "download_url": "/api/download/3f9c2b1a-4d5e-6f7a-8b9c-0d1e2f3a4b5c"}
@@ -42,24 +64,15 @@ Fonte: `app/main.py:71-221`. Mount adicional: `/static` → `StaticFiles(directo
 ```
 
 ### GET /api/download/{task_id}
-- 200 `FileResponse` attachment (`content_disposition_type="attachment"`); media type por formato: `mp3→audio/mpeg`, `m4a→audio/mp4`, `wav→audio/wav`, default `application/octet-stream` (`MEDIA_TYPES`, `app/main.py:56-60,213`).
-- Após o stream, `BackgroundTasks` agenda `_cleanup_task` — task removida do store e temp_dir apagado; segunda chamada → 404 (`app/main.py:191-194,214,198-204`).
-- 404 também quando arquivo físico sumiu do disco ("Arquivo físico não encontrado em disco.", `app/main.py:209-211`).
-
-### POST /api/cookies
-- Request: multipart campo `file` (cookies.txt Netscape exportado de navegador logado).
-- `>100KB` → 413 "Arquivo maior que 100 KB — não parece um cookies.txt." (`app/main.py:183-184`).
-- Formato sem `.youtube.com`/Netscape ou sem `SID`/`LOGIN_INFO`/`SAPISID` → 422 pt-BR detalhado, arquivo atual NÃO substituído (`app/downloader.py:60-71`).
-
-```json
-{"ok": true, "cookies": 42, "mensagem": "Sessão logada detectada e cookies salvos. Teste a conversão agora."}
-```
+- 200 `FileResponse` attachment (`content_disposition_type="attachment"`); media type por formato: `mp3→audio/mpeg`, `m4a→audio/mp4`, `wav→audio/wav`, default `application/octet-stream` (`MEDIA_TYPES`, `app/main.py:65-69,234`).
+- Após o stream, `BackgroundTasks` agenda `_cleanup_task` — task removida do store e temp_dir apagado; segunda chamada → 404 (`app/main.py:212-215,235,219-229`).
+- 404 também quando arquivo físico sumiu do disco ("Arquivo físico não encontrado em disco.", `app/main.py:230-232`).
 
 ### Frontend contract (SPA)
-`app/static/index.html`: `POST /api/convert` → polling `GET status_url` a cada 1500ms (`STATUS_POLL_INTERVAL_MS`) → em `completed` dispara download automático de `download_url`; upload de cookies via `FormData` campo `file`.
+`app/static/index.html`: `POST /api/convert` → polling `GET status_url` a cada 1500ms (`STATUS_POLL_INTERVAL_MS`, `index.html:214`) → em `completed` dispara download automático de `download_url`; busca por termo via `fetch('/api/search?q=' + encodeURIComponent(termo))` (`index.html:349`).
 
 ## Related documents
 
-- [`domain_rules.md`](domain_rules.md) — regras por trás dos 404/413/422
+- [`domain_rules.md`](domain_rules.md) — regras por trás dos 404/422/502/504
 - [`data_model.md`](data_model.md) — task store que sustenta status/download
 - [`architecture.md`](architecture.md) — fluxo assíncrono ponta a ponta

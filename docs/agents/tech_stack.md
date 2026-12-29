@@ -6,8 +6,8 @@
 
 ### Runtime and language
 - **Language**: Python 3.10+
-- **Framework**: FastAPI >=0.115.0 (`app/main.py:46` — `FastAPI(title="Baixa YouTube", version="1.0.0")`)
-- **Runtime**: CPython em venv `.venv/`, servido por uvicorn >=0.30.0 (ASGI)
+- **Framework**: FastAPI >=0.115.0 (`app/main.py:48` — `FastAPI(title="Baixa YouTube", version="1.0.0")`)
+- **Runtime**: CPython em venv `.venv/`, servido por uvicorn >=0.30.0 (ASGI, obrigatoriamente 1 worker — task store em memória, `app/main.py:51`)
 - **Package manager**: pip + `requirements.txt` (manifest único, runtime e testes juntos, sem lockfile)
 
 ### Tests
@@ -15,8 +15,8 @@
 |---|---|
 | Runner | pytest >=8.0.0 + pytest-asyncio >=0.23.0 (`pytest.ini`: `asyncio_mode=auto`, `pythonpath=.`, `asyncio_default_fixture_loop_scope=function`) |
 | HTTP client | httpx >=0.27.0 `AsyncClient` + `ASGITransport(app=app)` in-processo (`tests/test_api.py`) |
-| Mocking | `unittest.mock`, `monkeypatch`, `caplog`, `tmp_path` |
-| Count | 43 (30 `test_api.py` + 13 `test_downloader.py`) |
+| Mocking | `unittest.mock` (patch/AsyncMock), `monkeypatch`, `caplog`, `tmp_path` |
+| Count | 51 (31 `test_api.py` + 20 `test_downloader.py`) |
 | Coverage tool | nenhum configurado |
 
 ### Commands
@@ -31,19 +31,20 @@
 ### External integrations
 | System | Client wiring |
 |---|---|
-| yt-dlp | `requirements.txt` (`yt-dlp>=2026.10.26`); executado via `sys.executable -m yt_dlp` em `asyncio.create_subprocess_exec` (`app/downloader.py:134-137,173`) |
-| PO-token provider | `bgutil-ytdlp-pot-provider>=2.0.2` + `--extractor-args "youtube:player_client=tv,android,web;fetch_pot=always"` (`app/downloader.py:145`) |
+| yt-dlp | `requirements.txt` (`yt-dlp>=2026.10.26`); executado via `sys.executable -m yt_dlp` em `asyncio.create_subprocess_exec` — download (`app/downloader.py:118-122`) e busca com timeout 30s + kill (`app/downloader.py:285-306`) |
+| PO-token provider | `bgutil-ytdlp-pot-provider>=2.0.2` + `--extractor-args "youtube:player_client=tv,android,web;fetch_pot=always"` (`app/downloader.py:87-90`) |
 | ffmpeg / Node.js 20+ | binários de sistema, invocados pelo yt-dlp (`--extract-audio`, `--js-runtimes node`) |
-| Frontend | Tailwind CDN + JS vanilla em `app/static/index.html`, montado em `/static` (`app/main.py:65-66`) |
+| Frontend | Tailwind CDN + JS vanilla em `app/static/index.html`, montado em `/static` (`app/main.py:74-75`) |
 
 ### Env vars
 | Var | Source | Purpose |
 |---|---|---|
-| `BAIXA_COOKIES_FILE` | `app/downloader.py:158` | Caminho de cookies com precedência sobre `YTDLP_COOKIES_FILE` |
-| `YTDLP_COOKIES_FILE` | `app/downloader.py:13` | Caminho default `/opt/projects/baixa-music/cookies.txt` |
-| `BAIXA_PROXY_URL` | `app/downloader.py:166` | Proxy opcional → flag `--proxy` |
+| `BAIXA_COOKIES_FILE` | `app/downloader.py:103` | Caminho de cookies com precedência sobre `YTDLP_COOKIES_FILE` |
+| `YTDLP_COOKIES_FILE` | `app/downloader.py:19` | Caminho default `/opt/projects/baixa-music/cookies.txt` |
+| `BAIXA_PROXY_URL` | `app/downloader.py:111` | Proxy opcional → flag `--proxy` |
 
 ## Related documents
 
-- [`architecture.md`](architecture.md) — estilo, layout e fluxo assíncrono
+- [`architecture.md`](architecture.md) — estilo, layout e fluxos assíncronos
 - [`dependencies.md`](dependencies.md) — serviços externos e infra compartilhada
+- [`coding_guidelines.md`](coding_guidelines.md) — convenções de código sem linter

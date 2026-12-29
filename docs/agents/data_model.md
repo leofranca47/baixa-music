@@ -7,36 +7,37 @@
 ### Entities
 
 #### Task (em memória, sem classe — dict)
-Armazenada em `active_downloads: Dict[str, Dict[str, Any]]` (`app/main.py:49`). Chave: `task_id` (uuid4, `app/main.py:131`).
+Armazenada em `active_downloads: Dict[str, Dict[str, Any]]` (`app/main.py:51`). Chave: `task_id` (uuid4, `app/main.py:126`). Exige uvicorn com 1 worker — estado não sobrevive a restart nem é compartilhado entre processos.
 
 | Campo | Tipo | Observação |
 |---|---|---|
 | `status` | `TaskStatus` (pending/processing/completed/failed) | `app/schemas.py:12-16` |
-| `format` | `str` (mp3/m4a/wav) | Setado na criação e reafirmado no completion (`app/main.py:137,124`) |
+| `format` | `str` (mp3/m4a/wav) | Setado na criação e reafirmado no completion (`app/main.py:132,119`) |
 | `file_path` | `Optional[str]` | Caminho do áudio gerado |
-| `filename` | `Optional[str]` | `os.path.basename(file_path)` (`app/main.py:123`) |
-| `temp_dir` | `Optional[str]` | `tempfile.mkdtemp(prefix=f"baixa_yt_{task_id}_")` (`app/downloader.py:132`) |
-| `error_message` | `Optional[str]` | Sempre `FRIENDLY_ERROR_MESSAGE` em falha (`app/main.py:111`) |
+| `filename` | `Optional[str]` | `os.path.basename(file_path)` (`app/main.py:118`) |
+| `temp_dir` | `Optional[str]` | `tempfile.mkdtemp(prefix=f"baixa_yt_{task_id}_")` (`app/downloader.py:77`) |
+| `error_message` | `Optional[str]` | Sempre `FRIENDLY_ERROR_MESSAGE` em falha (`app/main.py:106,114`) |
 
-Ciclo de vida: criada `pending` em `POST /api/convert` (`app/main.py:135-142`) → `processing` no worker (`app/main.py:96`) → `completed` (`app/main.py:126`) ou `failed` (`app/main.py:110,118`) → removida por `_cleanup_task` após o download (`app/main.py:193`).
+Ciclo de vida: criada `pending` em `POST /api/convert` (`app/main.py:130-137`) → `processing` no worker (`app/main.py:91`) → `completed` (`app/main.py:117-121`) ou `failed` (`app/main.py:105-115`) → removida por `_cleanup_task` após o download (`app/main.py:212-215`).
+
+#### SearchResult (Pydantic, transitório)
+`app/schemas.py:56-64`: `video_id`, `url`, `titulo`, `canal`, `duracao_segundos: Optional[int]`, `thumbnail_url`, `visualizacoes: Optional[int]`. Preenchido por `_normalizar_resultado_busca` (`app/downloader.py:231-259`); agregado em `SearchResponse.resultados` com `max_length=10` (`app/schemas.py:67-69`). Não persistido.
 
 #### DownloadResult (dataclass, transitório)
-`app/downloader.py:85-91`: `task_id`, `title` (nome do arquivo sem extensão, `app/downloader.py:215`), `file_path`, `format`, `temp_dir`. Retornado por `download_audio`, não persistido.
+`app/downloader.py:33-39`: `task_id`, `title` (nome do arquivo sem extensão, `app/downloader.py:162`), `file_path`, `format`, `temp_dir`. Retornado por `download_audio`, não persistido.
 
-#### Cookies (arquivo em disco)
-- Ativo: `YTDLP_COOKIES_FILE` (default `/opt/projects/baixa-music/cookies.txt`, `app/downloader.py:13`); env `BAIXA_COOKIES_FILE` tem precedência para a flag `--cookies` (`app/downloader.py:158-163`).
-- Backup: `<cookies>.valido` — último upload validado; restaurado automaticamente se o ativo perder sessão logada (`app/downloader.py:29-50`).
-- Gravação atômica: `.tmp` + `os.replace` (`app/downloader.py:72-75`).
-- Invariantes: formato Netscape, domínio `.youtube.com`, presença de `SID`/`LOGIN_INFO`/`SAPISID` (`_LOGIN_COOKIES`, `app/downloader.py:16-25`).
+#### Cookies (arquivo em disco, via env)
+- Ativo: `BAIXA_COOKIES_FILE` (precedência) ou `YTDLP_COOKIES_FILE` (default `/opt/projects/baixa-music/cookies.txt`) — flag `--cookies` só entra no comando se o arquivo existe (`app/downloader.py:103-108`).
+- SEM fluxo de upload HTTP: rota `POST /api/cookies` removida (404, travado por `tests/test_api.py:671`); não existe gravação, backup `.valido` nem restauração automática.
+- `_cookies_tem_login` checa `SID`/`LOGIN_INFO`/`SAPISID` (`_LOGIN_COOKIES`, `app/downloader.py:22-31`) apenas para anexar hints ao stderr de bot-check no log.
+- `.gitignore` protege `cookies.txt`/`*.cookies.txt` e áudio gerado.
 
 ### Storage
-- Engine: nenhum banco — sistema de arquivos + memória do processo.
-- Sem migrations, sem ORM, sem schema versionado.
-- Áudio: temp dirs por task; cleanup via `cleanup_task_files` → `shutil.rmtree(ignore_errors=True)` (`app/downloader.py:229-232`).
-- `.gitignore` protege `cookies.txt`, `*.cookies.txt`, `cookies.txt.tmp` e áudio gerado (`*.mp3`/`*.m4a`/`*.wav`).
+- Engine: nenhum banco — sistema de arquivos + memória do processo. Sem migrations, sem ORM, sem schema versionado.
+- Áudio: temp dirs por task (`tempfile.mkdtemp`); cleanup via `cleanup_task_files` → `shutil.rmtree(ignore_errors=True)` (`app/downloader.py:345-348`), também em qualquer exceção do download (`app/downloader.py:172-174`) e pós-stream (`app/main.py:212-215`).
 
 ### Cache
-Nenhum cache configurado — task store em `active_downloads` é o único estado em memória (perdido em restart; exige uvicorn com 1 worker).
+Nenhum cache configurado — task store em `active_downloads` é o único estado em memória (perdido em restart; exige uvicorn com 1 worker). Busca não tem cache: cada `GET /api/search` executa um subprocesso yt-dlp novo.
 
 ## Related documents
 

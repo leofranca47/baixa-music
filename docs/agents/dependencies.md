@@ -7,38 +7,38 @@
 ### External services
 | Service | Purpose |
 |---|---|
-| YouTube | Fonte dos vídeos; extração via yt-dlp com contorno de bot-check |
-| Docker `brainicism/bgutil-ytdlp-pot-provider` (127.0.0.1:4416) | Provider PO-token — plugin `bgutil-ytdlp-pot-provider` + `--extractor-args ...fetch_pot=always` (`app/downloader.py:142-145`); opcional local, recomendado em produção |
-| ffmpeg (sistema) | Transcodificação `--extract-audio` (`app/downloader.py:139`), invocado pelo yt-dlp |
-| Node.js 20+ (sistema) | `--js-runtimes node` p/ desafios nsig/PO token (`app/downloader.py:146-148`) |
-| Proxy opcional | env `BAIXA_PROXY_URL` → flag `--proxy` (`app/downloader.py:166-168`) |
+| YouTube | Fonte dos vídeos (download e busca `ytsearch10`); extração via yt-dlp com contorno de bot-check |
+| Docker `brainicism/bgutil-ytdlp-pot-provider` (127.0.0.1:4416) | Provider PO-token — plugin `bgutil-ytdlp-pot-provider` + `--extractor-args ...fetch_pot=always` (`app/downloader.py:87-90`); recomendado em produção |
+| ffmpeg (sistema) | Transcodificação `--extract-audio` (`app/downloader.py:84`), invocado pelo yt-dlp |
+| Node.js 20+ (sistema) | `--js-runtimes node` p/ desafios nsig/PO token (`app/downloader.py:91-93`) |
+| Proxy opcional | env `BAIXA_PROXY_URL` → flag `--proxy` (`app/downloader.py:111-113`) |
+| VPS baixa-vps | Destino de deploy conhecido (fora do repo) |
 
 ### Internal libraries
 Pacote único `app/` — nenhuma lib privada/first-party além do próprio pacote.
 
 | Package | Role |
 |---|---|
-| `app.main` | Rotas, task store, workers background |
-| `app.downloader` | Subprocesso yt-dlp, cookies, sanitize de log, cleanup |
-| `app.schemas` | Modelos Pydantic e invariantes de status |
+| `app.main` | Rotas, task store, workers background, mensagens pt-BR fixas |
+| `app.downloader` | Subprocesso yt-dlp (download + busca), cookies via env, sanitize de log, cleanup |
+| `app.schemas` | Modelos Pydantic e invariantes de status/limite de busca |
 
 ### Runtime dependencies (requirements.txt)
 | Package | Version | Purpose |
 |---|---|---|
 | fastapi | >=0.115.0 | Framework web/rotas/ASGI |
-| uvicorn | >=0.30.0 | Servidor ASGI |
+| uvicorn | >=0.30.0 | Servidor ASGI (1 worker obrigatório) |
 | pydantic | >=2.7.0 | Validação de payloads |
-| httpx | >=0.27.0 | Cliente HTTP (nos testes: transport ASGI) |
-| yt-dlp | >=2026.10.26 | Extração de áudio via subprocesso |
+| httpx | >=0.27.0 | Cliente HTTP (nos testes: `ASGITransport` in-process) |
+| yt-dlp | >=2026.10.26 | Extração de áudio e busca via subprocesso |
 | bgutil-ytdlp-pot-provider | >=2.0.2 | Plugin PO-token |
-| python-multipart | >=0.0.32 | Parsing multipart do `POST /api/cookies` |
+| python-multipart | >=0.0.32 | Inerte/legado — nenhuma rota multipart existe (upload de cookies removido) |
 
 Dev: pytest >=8.0.0, pytest-asyncio >=0.23.0 (mesmo manifest, sem lockfile).
 
 ### Shared infrastructure
-- Sem fila/broker, sem cache, sem observabilidade externa — logging stdout com `task_id` (`app/main.py:27-44`).
-- Infra VPS fora do repo: cron `/etc/cron.d/baixa-ytdlp-update` (domingo 04:00) → `/usr/local/bin/baixa-update-ytdlp`; systemd `baixa-music.service`.
-- Entrypoint único: `app.main:app`; uvicorn obrigatoriamente com 1 worker (task store em memória).
+- Sem fila/broker, sem cache, sem observabilidade externa — logging stdout com `task_id` (`app/main.py:29-46`).
+- Entrypoint único: `app.main:app`; uvicorn obrigatoriamente com 1 worker (task store em memória, `app/main.py:51`).
 - Env vars: `BAIXA_COOKIES_FILE`, `BAIXA_PROXY_URL`, `YTDLP_COOKIES_FILE` (`app/downloader.py`; nenhum `.env.example`).
 
 ## Related documents

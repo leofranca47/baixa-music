@@ -21,8 +21,8 @@
 | `source .venv/bin/activate` | Ativa venv |
 | `pip install -r requirements.txt` | Instala runtime + testes (manifest único, floors de versão) |
 | `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000` | Servidor dev (OBRIGATÓRIO 1 worker — task store em memória) |
-| `pytest` | Suite completa: 43 testes (30 `test_api.py` + 13 `test_downloader.py`) |
-| `.venv/bin/pytest tests/` | Gate 2 do `ralph.sh` (orquestrador, engine opencode) |
+| `pytest` | Suite completa: 51 testes (31 `test_api.py` + 20 `test_downloader.py`) |
+| `.venv/bin/pytest <abs>/tests/` | Gate 2 do `ralph.sh` (orquestrador, engine opencode) |
 
 - Build: nenhum — aplicação Python pura (FastAPI servida por uvicorn).
 - Lint: nenhum linter/formatter configurado.
@@ -32,14 +32,15 @@
 
 Sem linter — convenções observadas no código (sem enforcement automatizado):
 
-- Subprocesso yt-dlp com args explícitos e `shell=False` (`app/downloader.py`).
+- Subprocesso yt-dlp com args explícitos e `shell=False` (`app/downloader.py`): download em `downloader.py:118-122`; busca em `downloader.py:285-289` com termo como UM argumento, timeout 30s + kill.
 - Flags condicionais `--cookies`/`--proxy` só entram no comando quando cookies/proxy existem (`app/downloader.py`).
-- Validação Pydantic nos schemas: `ConvertRequest` exige `http(s)://`; `TaskStatusResponse` usa `model_validator` (`download_url` só em `completed`, `error_message` só em `failed`) (`app/schemas.py`).
-- `ConvertResponse` é schema legado obsoleto — não usar.
-- stderr técnico NUNCA vai para a resposta HTTP: cliente recebe `FRIENDLY_ERROR_MESSAGE` fixo pt-BR; stderr completo só no log (`app/main.py`).
-- Logs sanitizados: `sanitize_log_text` troca caminhos e valores de cookies por placeholders antes de logar (`app/downloader.py`).
-- Logging com `_TaskIdFormatter` injeta `task_id` em cada linha (`app/main.py`).
-- Fluxo de resposta: `ConvertAcceptedResponse` (202) + polling de `TaskStatusResponse`.
+- Validação Pydantic nos schemas: `ConvertRequest` exige `http(s)://`; `TaskStatusResponse` restringe `download_url` a `completed` e `error_message` a `failed` (`app/schemas.py`).
+- Mensagens pt-BR fixas centralizadas em `app/main.py:56-63`: `FRIENDLY_ERROR_MESSAGE`, `SEARCH_EMPTY`/`SEARCH_TOO_LONG`/`SEARCH_ERROR`/`SEARCH_TIMEOUT`.
+- Busca via `yt-dlp --flat-playlist 'ytsearch10:{termo}'`; resultados truncados a 10 e normalizados (título 'Sem título', canal 'Canal desconhecido', thumbnail fallback `i.ytimg.com` hqdefault).
+- stderr técnico NUNCA vai para a resposta HTTP: cliente recebe `FRIENDLY_ERROR_MESSAGE` fixo pt-BR; stderr sanitizado só no log (`app/main.py`).
+- Logs sanitizados: caminhos de cookies → `[cookies]`, valores → `[cookie]` (`app/downloader.py`).
+- Background tasks: `asyncio.create_task` com referência forte em `_background_tasks` (`app/main.py`).
+- Testes: pytest-asyncio (`asyncio_mode=auto`), httpx `AsyncClient` com `ASGITransport` in-process, `unittest.mock` (`tests/`).
 
 Detalhes: [docs/agents/coding_guidelines.md](docs/agents/coding_guidelines.md).
 
@@ -47,18 +48,19 @@ Detalhes: [docs/agents/coding_guidelines.md](docs/agents/coding_guidelines.md).
 
 - Responda em pt-BR (idioma do README e das mensagens de erro do app).
 - Mudanças mínimas e cirúrgicas; siga padrões existentes em `app/` e `tests/`.
-- Todo bug fix ou feature passa por `pytest` (43 testes) antes de declarar pronto.
+- Todo bug fix ou feature passa por `pytest` (51 testes) antes de declarar pronto.
 
 ### Never in this repository
 
 - Nunca exponha stderr técnico do yt-dlp na resposta HTTP ao cliente — testes de API (`tests/test_api.py`, gate 2 do `ralph.sh`) verificam logging seguro e mensagem fixa.
 - Nunca rode uvicorn com múltiplos workers — o task store é em memória e o endpoint de status quebra.
+- Nunca passe termo de busca como múltiplos argumentos ou shell=True — termo é UM argumento com `shell=False` (`app/downloader.py:285-289`).
 - Nunca commite `cookies.txt`/`*.cookies.txt`/áudio gerado (`.gitignore`).
-- Nunca logue valores de cookies sem passar por `sanitize_log_text` (`app/downloader.py`).
+- Nunca logue valores de cookies sem passar pela sanitização (`app/downloader.py`).
 
 ## 4. Setup, Troubleshooting and Tips
 
-Pré-requisitos: Python 3.10+, Node.js 20+ (yt-dlp roda com `--js-runtimes node`), ffmpeg, yt-dlp. Em produção: PO token bgutil (docker `brainicism/bgutil-ytdlp-pot-provider` em `127.0.0.1:4416`).
+Pré-requisitos: Python 3.10+, Node.js 20+ (yt-dlp roda com `--js-runtimes node`), ffmpeg, yt-dlp, docker bgutil PO token provider (`127.0.0.1:4416`).
 
 ```sh
 python3 -m venv .venv
@@ -69,29 +71,33 @@ uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 
 Variáveis de ambiente (`app/downloader.py`; nenhum `.env.example` no repo):
 
-- `BAIXA_COOKIES_FILE` — caminho do arquivo de cookies
-- `BAIXA_PROXY_URL` — proxy para o yt-dlp
+- `BAIXA_COOKIES_FILE` — caminho do arquivo de cookies (precedência)
+- `BAIXA_PROXY_URL` — proxy opcional (`--proxy`)
 - `YTDLP_COOKIES_FILE` — default `/opt/projects/baixa-music/cookies.txt`
+
+- Cookies são consumidos via env (o endpoint de upload `POST /api/cookies` foi REMOVIDO); validação de sessão `SID`/`LOGIN_INFO`/`SAPISID` só gera hint de log.
+- `GET /api/search` retorna 422 termo vazio, 422 termo >200 chars, 502 erro yt-dlp, 504 timeout 30s.
 
 | Sintoma | Check |
 |---|---|
-| 403/bot-check do YouTube em IP de datacenter | Upload de cookies Netscape (`.youtube.com`, com `SID`/`LOGIN_INFO`/`SAPISID`) via endpoint de cookies |
 | Endpoint de status não encontra tarefa | uvicorn rodando com >1 worker — task store é em memória; rode com 1 worker |
+| `POST /api/cookies` retorna 404 | Endereço removido — cookies agora via `BAIXA_COOKIES_FILE`/`YTDLP_COOKIES_FILE` |
+| Busca retorna 502/504 | yt-dlp falhou ou excedeu 30s — cheque stderr sanitizado no log |
 
 ## 5. References
 
 | Doc | Purpose |
 |---|---|
-| [README.md](README.md) | Documentação principal (pt-BR, 225 linhas): arquitetura, setup, uso |
+| [README.md](README.md) | Documentação principal (pt-BR): arquitetura, setup, uso — linhas 47/224 ainda citam `POST /api/cookies` removido (README stale) |
 | [requirements.txt](requirements.txt) | Manifest único de dependências (runtime + testes, floors de versão) |
-| [pytest.ini](pytest.ini) | Config pytest: `pythonpath=.`, `asyncio_mode=auto`, fixture loop scope `function` |
+| [pytest.ini](pytest.ini) | Config pytest: `pythonpath=.`, `asyncio_mode=auto` |
 | [ralph.sh](ralph.sh) | Wrapper do orquestrador ralph (engine opencode; gate 2 = pytest) |
 | [.gitignore](.gitignore) | Ignora cookies, áudio gerado, `.venv/` |
 
 ## 6. Agent Documentation
 
-| File | Content |
-|---|---| 
+| File | Content | 
+|---|---|
 | [docs/agents/project_overview.md](docs/agents/project_overview.md) | Propósito, consumidores, fluxo macro do app |
 | [docs/agents/architecture.md](docs/agents/architecture.md) | Estilo, layout, responsabilidades das camadas |
 | [docs/agents/tech_stack.md](docs/agents/tech_stack.md) | Linguagem, framework, runtime, ferramentas de teste |

@@ -11,51 +11,52 @@ Monolito modular single-package: backend FastAPI em `app/` (3 módulos Python + 
 ```
 baixa-youtube/
 ├── app/                     # único pacote backend (FastAPI)
-│   ├── main.py              # app ASGI, rotas HTTP, task store em memória, workers background
-│   ├── downloader.py        # comando yt-dlp, subprocesso asyncio, cookies, cleanup
-│   ├── schemas.py           # modelos Pydantic (requests/responses, enums)
-│   └── static/              # SPA servida pelo backend
-│       ├── index.html       # página única (Tailwind CDN + JS vanilla, polling)
-│       └── ads.txt          # verificação Google AdSense (1 linha)
-├── tests/                   # pytest (43 testes: 30 api + 13 downloader)
+│   ├── main.py              # app ASGI, rotas HTTP (/, /api/convert, /api/search, /api/status, /api/download),
+│   │                        #   task store em memória, workers background, logging com task_id
+│   ├── downloader.py        # comando yt-dlp (download + busca), subprocesso asyncio, cookies via env,
+│   │                        #   sanitização de log, timeout de busca, cleanup
+│   ├── schemas.py           # modelos Pydantic (ConvertRequest/SearchResult/TaskStatusResponse, enums)
+│   └── static/
+│       └── index.html       # SPA única (Tailwind CDN + JS vanilla, polling 1500ms, busca por termo)
+├── tests/                   # pytest (51 testes: 31 test_api.py + 20 test_downloader.py)
 ├── pytest.ini               # pythonpath=., asyncio_mode=auto
 ├── requirements.txt         # manifest único runtime+testes, floors de versão
 ├── ralph.sh                 # wrapper do orquestrador ralph (gate 2 = pytest)
-└── README.md                # documentação principal (pt-BR)
+└── README.md                # documentação principal (pt-BR; parcialmente stale — cita /api/cookies removido)
 ```
 
 ### Layer responsibilities
 | Layer | Owns | Does NOT own |
 |---|---|---|
-| `app/main.py` | Rotas HTTP, ciclo de vida da tarefa, task store `active_downloads`, logging formatado, cleanup pós-download | Montagem do comando yt-dlp, validação de cookies |
-| `app/downloader.py` | Comando yt-dlp (args explícitos, shell=False), subprocesso asyncio, salvar/validar/restaurar cookies, `sanitize_log_text`, cleanup de temp_dir | Rotas HTTP, schemas de resposta |
-| `app/schemas.py` | Enums `AudioFormat`/`TaskStatus`, validação de payload (`ConvertRequest`), invariantes de status (`TaskStatusResponse`) | Execução de download, orquestração |
-| `app/static/` | SPA index.html (polling 1500ms, upload cookies via FormData), ads.txt | Lógica de negócio |
-| `tests/` | Cobertura de rotas, schemas, subprocesso, cookies, logging seguro | — |
+| `app/main.py` | Rotas HTTP, ciclo de vida da tarefa, task store `active_downloads`, mensagens pt-BR fixas, logging formatado, cleanup pós-download | Montagem do comando yt-dlp, validação de cookies |
+| `app/downloader.py` | Comando yt-dlp (args explícitos, `shell=False`) para download e busca, subprocesso asyncio com timeout/kill, resolução de cookies via env, `sanitize_log_text`, normalização de resultados, cleanup de temp_dir | Rotas HTTP, schemas de resposta |
+| `app/schemas.py` | Enums `AudioFormat`/`TaskStatus`, validação de payload (`ConvertRequest`), invariantes de status (`TaskStatusResponse`), `SearchResult`/`SearchResponse` (max 10), `ConvertResponse` legado obsoleto | Execução de download, orquestração |
+| `app/static/` | SPA index.html (polling 1500ms, busca, colar URL) | Lógica de negócio |
+| `tests/` | Cobertura de rotas, schemas, subprocesso, busca, logging seguro, 404 da rota de cookies removida | — |
 
 ### External integration points
 | System | Client/config | Notes |
 |---|---|---|
-| yt-dlp | `asyncio.create_subprocess_exec` (`app/downloader.py:173-177`) | `sys.executable -m yt_dlp`, stderr capturado |
-| PO-token provider | plugin `bgutil-ytdlp-pot-provider` + `--extractor-args ...fetch_pot=always` (`app/downloader.py:145`) | Docker em 127.0.0.1:4416 |
-| ffmpeg / Node.js | flags `--extract-audio`, `--js-runtimes node` (`app/downloader.py:139,148`) | Dependências de sistema, fora do requirements |
-| Proxy | env `BAIXA_PROXY_URL` → flag `--proxy` (`app/downloader.py:166-168`) | Opcional, ausente por padrão |
-| Cookies | env `BAIXA_COOKIES_FILE` (precedência) ou `YTDLP_COOKIES_FILE` (`app/downloader.py:13,158-163`) | Flag `--cookies` só entra se o arquivo existe |
+| yt-dlp | `asyncio.create_subprocess_exec` — download `app/downloader.py:118-122`, busca `app/downloader.py:285-289` | `sys.executable -m yt_dlp`, stderr capturado |
+| PO-token provider | plugin `bgutil-ytdlp-pot-provider` + `--extractor-args ...fetch_pot=always` (`app/downloader.py:87-90`) | Docker em 127.0.0.1:4416 |
+| ffmpeg / Node.js | flags `--extract-audio`, `--js-runtimes node` (`app/downloader.py:84,93`) | Dependências de sistema, fora do requirements |
+| Proxy | env `BAIXA_PROXY_URL` → flag `--proxy` (`app/downloader.py:111-113`) | Opcional, ausente por padrão |
+| Cookies | env `BAIXA_COOKIES_FILE` (precedência) ou `YTDLP_COOKIES_FILE` (`app/downloader.py:103-108`) | Flag `--cookies` só entra se o arquivo existe; SEM fluxo de upload HTTP (rota removida) |
 
 ### Macro flow: conversão assíncrona
 ```
 SPA (index.html)
   │ POST /api/convert {url, format}
   ▼
-convert_video (main.py:129)
+convert_video (main.py:124)
   │ task_id=uuid4 → active_downloads[pending]
   │ asyncio.create_task(_run_download_task)
-  │ ref forte em _background_tasks (anti-GC)
+  │ ref forte em _background_tasks (anti-GC, main.py:139-141)
   ▼ 202 {task_id, status_url}
-_run_download_task (main.py:91)
+_run_download_task (main.py:86)
   │ status=processing
   ▼
-download_audio (downloader.py:125)
+download_audio (downloader.py:73)
   │ yt-dlp subprocesso → temp_dir baixa_yt_{task_id}_*
   │ ok  → file_path, status=completed
   │ erro→ DownloaderError(stderr) → log sanitizado
@@ -68,6 +69,23 @@ GET /api/download/{task_id}
   │ BackgroundTasks → _cleanup_task
   ▼
   remove task do store + rmtree(temp_dir)
+```
+
+### Macro flow: busca por termo
+```
+SPA (index.html:349)
+  │ GET /api/search?q=<termo>
+  ▼
+search_videos_route (main.py:154)
+  │ termo vazio/whitespace → 422 pt-BR
+  │ len > 200 → 422 pt-BR
+  ▼
+search_videos (downloader.py:262)
+  │ yt-dlp --flat-playlist 'ytsearch10:{termo}' (termo = 1 arg)
+  │ asyncio.wait_for timeout 30s + process.kill() (downloader.py:294-306)
+  │ parse JSON/linha → normaliza → trunca a 10
+  ▼ 200 {resultados: SearchResult[0..10]}
+  erro yt-dlp → 502 | timeout → 504 (main.py:171-173)
 ```
 
 ## Related documents

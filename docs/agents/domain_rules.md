@@ -5,47 +5,54 @@
 ## AS IS — Current state
 
 ### Overview
-- Ciclo de vida da tarefa: `pending → processing → completed | failed` (`app/schemas.py:12-16`; `app/main.py:135-142,96,110,126`).
+- Ciclo de vida da tarefa: `pending → processing → completed | failed` (`app/schemas.py:12-16`; `app/main.py:91,105-121`).
 - Formatos de áudio: `mp3` (default), `m4a`, `wav` (`app/schemas.py:6-9,21`).
-- Autenticação YouTube por cookies de sessão logada; PO-token via provider externo.
+- Busca por termo: máximo 10 resultados, termo máximo 200 caracteres, timeout 30s (`app/downloader.py:14,16,342`).
+- Autenticação YouTube por cookies de sessão logada via env (sem fluxo de upload HTTP — rota `POST /api/cookies` removida); PO-token via provider externo.
 - Segredo de log: caminhos e valores de cookies nunca aparecem em log.
 
 ### Tarefa só pode ser baixada uma vez
-`GET /api/download/{task_id}` agenda `_cleanup_task` via `BackgroundTasks` — remove a task do `active_downloads` e apaga o `temp_dir` após o stream (`app/main.py:191-194,214`). Segunda chamada → 404 "Arquivo não encontrado ou já expirado." (`app/main.py:198-204`). Extensão do arquivo de estado não-`completed` também é 404.
+`GET /api/download/{task_id}` agenda `_cleanup_task` via `BackgroundTasks` — remove a task do `active_downloads` e apaga o `temp_dir` após o stream (`app/main.py:212-215,235`). Segunda chamada, task inexistente ou status não-`completed` → 404 "Arquivo não encontrado ou já expirado." (`app/main.py:219-229`); arquivo físico sumido → 404 "Arquivo físico não encontrado em disco." (`app/main.py:230-232`).
 
 ### Erro de download sempre genérico ao cliente
-`FRIENDLY_ERROR_MESSAGE = "Não foi possível baixar este vídeo agora. Tente outro link."` (`app/main.py:54`) é a única `error_message` persistida e retornada em `failed` (`app/main.py:110-111,169`). Stderr técnico vai só ao log via `DownloaderError.stderr` (`app/downloader.py:93-98`; `app/main.py:104-109`).
+`FRIENDLY_ERROR_MESSAGE = "Não foi possível baixar este vídeo agora. Tente outro link."` (`app/main.py:56`) é a única `error_message` persistida e retornada em `failed` (`app/main.py:105-106,201-202`). Stderr técnico vai só ao log via `DownloaderError.stderr` sanitizado (`app/downloader.py:41-46`; `app/main.py:99-104`).
 
-### Upload de cookies: recusa é melhor que sobrescrever
-`salvar_cookies` (`app/downloader.py:52-83`) valida antes de gravar — arquivo atual não é substituído em falha:
+### Busca: validação de termo e erros fixos
+`GET /api/search` (`app/main.py:154-183`; `app/downloader.py:262-342`):
 | Condição | Resultado |
 |---|---|
-| >100KB (`MAX_COOKIES_SIZE`) | 413 "Arquivo maior que 100 KB — não parece um cookies.txt." (`app/main.py:183-184`; `app/downloader.py:27`) |
-| Sem linha `.youtube.com` no formato Netscape | 422 "Arquivo não parece um cookies.txt do YouTube válido" (`app/downloader.py:61-64`) |
-| Sem `SID`/`LOGIN_INFO`/`SAPISID` (`_LOGIN_COOKIES`) | 422 com instrução de reexportar logado (`app/downloader.py:65-71`) |
-| Válido | 200 `{ok: true, cookies: <n>, mensagem: ...}` + gravação atômica + backup `.valido` |
+| Termo vazio/whitespace | 422 `SEARCH_EMPTY_TERM_MESSAGE` "Digite um termo para buscar." (`app/main.py:158-159`) |
+| Termo >200 chars | 422 `SEARCH_TERM_TOO_LONG_MESSAGE` (`app/main.py:160-161`; `MAX_SEARCH_TERM_LENGTH` `app/downloader.py:16`) |
+| yt-dlp falha (returncode≠0) | 502 `SEARCH_ERROR_MESSAGE` + stderr sanitizado no log (`app/main.py:173`) |
+| Timeout 30s (`SEARCH_TIMEOUT_S`) | 504 `SEARCH_TIMEOUT_MESSAGE` "A busca demorou demais..." — detectado por `_is_search_timeout` (`app/main.py:148-151,171-172`; `app/downloader.py:294-306`) |
+| OK | 200 `{resultados: SearchResult[0..10]}`, truncado a 10 (`app/main.py:182`; `app/downloader.py:342`) |
 
-### Auto-restauração de cookies sobrescritos
-Se `YTDLP_COOKIES_FILE` perde a sessão logada e existe backup `cookies.txt.valido` com login, `restaurar_cookies_se_sobrescrito` restaura o backup via `.tmp` + `os.replace` (`app/downloader.py:32-50`) — chamada no início de cada `download_audio` (`app/downloader.py:131`). Protege contra sobrescrita por canal externo.
+Estender: novo caso de erro = nova constante pt-BR em `app/main.py:56-63` + branch no `try/except` da rota.
 
-### Flags condicionais do comando yt-dlp
+### Normalização de resultado de busca
+`_normalizar_resultado_busca` (`app/downloader.py:231-259`): `video_id` obrigatório (sem ele, descarta); `url` = `watch?v={video_id}`; defaults pt-BR `'Sem título'`/`'Canal desconhecido'`; duração aceita int ou string `'3:45'` → segundos (`_normalizar_duracao`, `downloader.py:176-198`); visualizações normalizadas ou `None` (`downloader.py:201-211`); thumbnail com fallback `https://i.ytimg.com/vi/{video_id}/hqdefault.jpg` (`downloader.py:214-228`).
+
+### Cookies via env, sem fluxo de upload
+Rota `POST /api/cookies` REMOVIDA — travada por `test_upload_cookies_route_removed_returns_404` (`tests/test_api.py:671`). Cookies chegam só por ambiente: `BAIXA_COOKIES_FILE` com precedência; sem ela, `YTDLP_COOKIES_FILE` (default `/opt/projects/baixa-music/cookies.txt`) (`app/downloader.py:103-108`). A flag `--cookies` só entra no comando se o arquivo existe. `_cookies_tem_login` (checa `SID`/`LOGIN_INFO`/`SAPISID`, `app/downloader.py:22-31`) é usada apenas para anexar hints ao stderr de bot-check — não existe gravação, backup `.valido` nem restauração.
+
+### Flags condicionais do comando yt-dlp (download)
 | Condição | Flag |
 |---|---|
 | `BAIXA_COOKIES_FILE` existe | `--cookies <esse arquivo>` (precedência) |
 | Senão, `YTDLP_COOKIES_FILE` existe | `--cookies <esse arquivo>` |
 | `BAIXA_PROXY_URL` setado | `--proxy <url>` |
-| Sempre | `--no-playlist --extract-audio --audio-format <fmt> --audio-quality 0 --extractor-args "youtube:player_client=tv,android,web;fetch_pot=always" --js-runtimes node --retries 3 --fragment-retries 3` (`app/downloader.py:138-150`) |
+| Sempre | `--no-playlist --extract-audio --audio-format <fmt> --audio-quality 0 --extractor-args "youtube:player_client=tv,android,web;fetch_pot=always" --js-runtimes node --retries 3 --fragment-retries 3` (`app/downloader.py:79-98`) |
 
 Estender: adicionar condicional nova em `download_audio` seguindo o padrão env-check + `cmd += [flag]`.
 
 ### Hints de bot-check anexados ao stderr
-stderr contendo "Sign in to confirm" → anexa aviso contextual: sem cookies.txt → instrui exportar; cookies sem login → instrui reexportar (`app/downloader.py:183-194`). Texto completo vai ao log, não à resposta.
+stderr contendo "Sign in to confirm" → anexa aviso contextual: sem cookies.txt → instrui configurar `BAIXA_COOKIES_FILE`; cookies sem login (`_cookies_tem_login` falso) → instrui usar cookies logado (`app/downloader.py:128-141`). Texto completo vai ao log, não à resposta.
 
 ### Localização do arquivo gerado
-Arquivo procurado por extensão do formato (`f.lower().endswith(f".{fmt}")`); fallback: primeiro arquivo do temp_dir; nenhum arquivo → `DownloaderError` ("Nenhum arquivo de áudio foi gerado") + cleanup (`app/downloader.py:198-212`). Title = nome do arquivo sem extensão (`app/downloader.py:215`).
+Arquivo procurado por extensão do formato (`f.lower().endswith(f".{fmt}")`); fallback: primeiro arquivo do temp_dir; nenhum arquivo → `DownloaderError` ("Nenhum arquivo de áudio foi gerado") + cleanup (`app/downloader.py:145-159`). Title = nome do arquivo sem extensão (`app/downloader.py:162`).
 
 ### Sanitização de log
-`sanitize_log_text` substitui caminhos de cookies por `[cookies]` e cada valor de cookie (7ª coluna Netscape) por `[cookie]` antes de qualquer log de erro (`app/downloader.py:101-123`; uso em `app/main.py:108,116`).
+`sanitize_log_text` substitui caminhos de cookies (`BAIXA_COOKIES_FILE`, `YTDLP_COOKIES_FILE`) por `[cookies]` e cada valor de cookie (7ª coluna Netscape) por `[cookie]` antes de qualquer log de erro (`app/downloader.py:49-71`; uso em `app/main.py:103,111,168-169,176-177`).
 
 ## Related documents
 

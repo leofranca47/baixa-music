@@ -5,29 +5,29 @@
 ## AS IS — Current state
 
 ### 1. Subprocesso com args explícitos, nunca shell string
-Comando yt-dlp montado como lista e executado com `asyncio.create_subprocess_exec` (`shell=False` implícito) — `app/downloader.py:134-153,173-177`. URL entra como último arg posicional (`app/downloader.py:170`). Racional: injeção de shell impossível.
+Comando yt-dlp montado como lista e executado com `asyncio.create_subprocess_exec` (sem shell) — download em `app/downloader.py:79-98,118-122`, busca em `app/downloader.py:274-289`. URL e termo (`ytsearch10:{termo}`) entram como UM argumento posicional cada (`app/downloader.py:115,281`). Racional: injeção de shell impossível.
 
 ### 2. Stderr técnico nunca vaza na resposta HTTP
-Falha de download → cliente recebe sempre `FRIENDLY_ERROR_MESSAGE` fixo (`app/main.py:54,111,119`); stderr completo do yt-dlp vai só ao log, sanitizado por `sanitize_log_text` (`app/main.py:104-109`; `app/downloader.py:101-123`). Enforcado por testes de logging seguro em `tests/test_api.py` (30 testes incluem "logging seguro" no escopo).
+Falha de download → cliente recebe sempre `FRIENDLY_ERROR_MESSAGE` fixo (`app/main.py:56,106,114`); stderr completo do yt-dlp vai só ao log, sanitizado por `sanitize_log_text` (`app/main.py:101-104`; `app/downloader.py:49-71`). Na busca, mesma regra: 502/504 com mensagem fixa pt-BR, stderr só no log (`app/main.py:165-179`). Enforcado por testes de logging seguro em `tests/test_api.py` (ex.: `test_search_yt_dlp_failure_returns_friendly_502_and_logs_sanitized_stderr`, `test_search_timeout_returns_friendly_504`).
 
-### 3. Mensagens de erro em pt-BR, detalhadas ao usuário final
-Todas as `HTTPException.detail` e `ValueError` de cookies em pt-BR: "Tarefa não encontrada." (`app/main.py:161`), "Arquivo não encontrado ou já expirado." (`app/main.py:200`), mensagens de cookies com instrução de reexportar logado (`app/downloader.py:62-71`).
+### 3. Invariantes de schema no Pydantic, não na rota
+`TaskStatusResponse` usa `@model_validator(mode="after")` para garantir `download_url` só em `completed` e `error_message` só em `failed` (`app/schemas.py:47-53`); `ConvertRequest` valida esquema http(s) via `@field_validator` (`app/schemas.py:23-31`); `SearchResponse` limita `resultados` a `max_length=10` (`app/schemas.py:69`). Rotas apenas delegam.
 
-### 4. Invariantes de schema no Pydantic, não na rota
-`TaskStatusResponse` usa `@model_validator(mode="after")` para garantir `download_url` só em `completed` e `error_message` só em `failed` (`app/schemas.py:47-53`); `ConvertRequest` valida esquema http(s) via `@field_validator` (`app/schemas.py:23-31`). Rotas apenas delegam.
+### 4. Referência forte em tasks de background
+`asyncio.create_task` seguido de add no set `_background_tasks` + `add_done_callback(discard)` para evitar GC prematuro (`app/main.py:139-141,54`). Racional: task sem referência pode ser coletada antes de terminar.
 
-### 5. Referência forte em tasks de background
-`asyncio.create_task` seguido de add no set `_background_tasks` + `add_done_callback(discard)` para evitar GC prematuro (`app/main.py:144-146,52`). Racional: task sem referência pode ser coletada antes de terminar.
+### 5. Timeout explícito em subprocesso de busca
+`search_videos` envolve `process.communicate()` em `asyncio.wait_for(timeout=30)`; em `TimeoutError`, `process.kill()` + `await process.wait()` antes de propagar `DownloaderError` (`app/downloader.py:294-306`, `SEARCH_TIMEOUT_S=30` em `downloader.py:14`). Racional: subprocesso órfão não sobrevive ao timeout.
 
-### 6. Gravação atômica de arquivo via .tmp + os.replace
-Cookies gravados em `cookies.txt.tmp` e renomeados com `os.replace` (`app/downloader.py:72-75`); restauração de backup segue o mesmo padrão (`app/downloader.py:44-46`).
+### 6. Mensagens pt-BR fixas centralizadas
+Todas as mensagens de erro HTTP são constantes pt-BR no topo do módulo: `FRIENDLY_ERROR_MESSAGE`, `SEARCH_EMPTY_TERM_MESSAGE`, `SEARCH_TERM_TOO_LONG_MESSAGE`, `SEARCH_ERROR_MESSAGE`, `SEARCH_TIMEOUT_MESSAGE` (`app/main.py:56-63`); limites espelham `MAX_SEARCH_TERM_LENGTH=200` (`app/downloader.py:16`).
 
 ### 7. Logging com task_id contextual
-`_TaskIdFormatter` injeta `task_id` (default `-`) em cada linha de log; workers usam `logging.LoggerAdapter(logger, {"task_id": ...})` (`app/main.py:27-44,97`). Enforcado por testes com `caplog`.
+`_TaskIdFormatter` injeta `task_id` (default `-`) em cada linha de log; workers usam `logging.LoggerAdapter(logger, {"task_id": ...})` (`app/main.py:29-46,92`). Enforcado por testes com `caplog`.
 
 ### Enforcement
 - Sem linter/formatter configurado no repo (nenhum `ruff`/`flake8`/`pre-commit` no manifest).
-- Gate de qualidade existente: `ralph.sh` — gate 2 roda `.venv/bin/pytest <abs>/tests/`.
+- Gate de qualidade existente: `ralph.sh` — gate 2 roda `.venv/bin/pytest <abs>/tests/` (51 testes).
 - Convenções verificadas em `app/main.py`, `app/downloader.py`, `app/schemas.py`.
 
 ## Related documents
