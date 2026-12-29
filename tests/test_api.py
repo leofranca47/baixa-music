@@ -648,3 +648,156 @@ async def test_upload_cookies_route_removed_returns_404(monkeypatch, tmp_path):
     assert not os.path.exists(str(destino) + ".tmp")
     assert not os.path.exists(str(destino) + ".valido")
 
+
+def _search_item(indice: int, com_views: bool = True) -> dict:
+    item = {
+        "video_id": f"vid{indice}",
+        "url": f"https://www.youtube.com/watch?v=vid{indice}",
+        "titulo": f"Vídeo {indice}",
+        "canal": f"Canal {indice}",
+        "duracao_segundos": 60 + indice,
+        "thumbnail_url": f"https://i.ytimg.com/vi/vid{indice}/hqdefault.jpg",
+    }
+    if com_views:
+        item["visualizacoes"] = 1000 * indice
+    else:
+        item["visualizacoes"] = None
+    return item
+
+
+@pytest.mark.anyio
+async def test_search_success_returns_200_with_results():
+    resultados = [_search_item(1), _search_item(2, com_views=False)]
+    with patch("app.main.search_videos", new_callable=AsyncMock) as mock_search:
+        mock_search.return_value = resultados
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/search", params={"q": "me at the zoo"})
+
+    assert response.status_code == 200
+    mock_search.assert_awaited_once_with("me at the zoo")
+    data = response.json()
+    assert set(data.keys()) == {"resultados"}
+    assert len(data["resultados"]) == 2
+    assert len(data["resultados"]) <= 10
+    for item in data["resultados"]:
+        for campo in ("video_id", "url", "titulo", "canal", "thumbnail_url"):
+            assert isinstance(item[campo], str) and item[campo]
+        assert "duracao_segundos" in item
+        assert item["duracao_segundos"] is None or item["duracao_segundos"] >= 0
+    assert data["resultados"][0]["visualizacoes"] == 1000
+    assert data["resultados"][1]["visualizacoes"] is None
+
+
+@pytest.mark.anyio
+async def test_search_empty_results_returns_200_with_empty_list():
+    with patch("app.main.search_videos", new_callable=AsyncMock) as mock_search:
+        mock_search.return_value = []
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/search", params={"q": "termo sem correspondencia"})
+
+    assert response.status_code == 200
+    assert response.json() == {"resultados": []}
+
+
+@pytest.mark.anyio
+async def test_search_empty_or_whitespace_term_returns_friendly_422():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        for termo in ("", "   ", "\t  "):
+            response = await client.get("/api/search", params={"q": termo})
+            assert response.status_code == 422
+            detail = response.json()["detail"]
+            assert isinstance(detail, str)
+            assert detail == "Digite um termo para buscar."
+
+
+@pytest.mark.anyio
+async def test_search_term_over_200_chars_returns_friendly_422():
+    with patch("app.main.search_videos", new_callable=AsyncMock) as mock_search:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/search", params={"q": "a" * 201})
+
+    assert response.status_code == 422
+    assert "200" in response.json()["detail"]
+    mock_search.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_search_yt_dlp_failure_returns_friendly_502_and_logs_sanitized_stderr(caplog):
+    import logging
+    from app.downloader import DownloaderError
+
+    full_stderr = (
+        "ERROR: [youtube:search] falha técnica interna\n"
+        "line2 detalhe técnico secreto"
+    )
+    caplog.set_level(logging.ERROR)
+    with patch("app.main.search_videos", new_callable=AsyncMock) as mock_search:
+        mock_search.side_effect = DownloaderError("erro interno", stderr=full_stderr)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/search", params={"q": "termo"})
+
+    assert response.status_code == 502
+    assert response.json() == {
+        "detail": "Não foi possível buscar agora. Tente novamente em instantes."
+    }
+    assert "falha técnica interna" not in response.text
+    assert "detalhe técnico secreto" not in response.text
+    assert any(full_stderr in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_search_timeout_returns_friendly_504(caplog):
+    import logging
+    import time
+    from app.downloader import DownloaderError
+
+    caplog.set_level(logging.ERROR)
+    with patch("app.main.search_videos", new_callable=AsyncMock) as mock_search:
+        mock_search.side_effect = DownloaderError(
+            "A busca excedeu o tempo limite.",
+            stderr="timeout ao executar yt-dlp na busca após 30s",
+        )
+        inicio = time.monotonic()
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/search", params={"q": "termo lento"})
+        decorrido = time.monotonic() - inicio
+
+    assert response.status_code == 504
+    assert response.json() == {
+        "detail": "A busca demorou demais. Tente um termo mais específico."
+    }
+    assert decorrido < 32
+    assert "timeout" not in response.text
+    assert any("timeout ao executar yt-dlp" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_search_cookies_path_and_content_never_returned_or_logged(
+    caplog, monkeypatch, tmp_path
+):
+    import logging
+    from app.downloader import DownloaderError
+
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text(
+        "# Netscape HTTP Cookie File\n"
+        ".youtube.com\tTRUE\t/\tTRUE\t9999999999\tSID\tSEARCHSECRET123\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("BAIXA_COOKIES_FILE", str(cookies))
+    caplog.set_level(logging.ERROR)
+    stderr_with_cookie = (
+        f"ERROR: failed loading cookies from {cookies}\n"
+        "SEARCHSECRET123"
+    )
+    with patch("app.main.search_videos", new_callable=AsyncMock) as mock_search:
+        mock_search.side_effect = DownloaderError("erro interno", stderr=stderr_with_cookie)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get("/api/search", params={"q": "termo"})
+
+    assert response.status_code == 502
+    assert str(cookies) not in response.text
+    assert "SEARCHSECRET123" not in response.text
+    assert str(cookies) not in caplog.text
+    assert "SEARCHSECRET123" not in caplog.text
+

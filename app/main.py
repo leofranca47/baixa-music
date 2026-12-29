@@ -3,7 +3,7 @@ import logging
 import os
 import uuid
 from typing import Dict, Any
-from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -11,13 +11,17 @@ from app.schemas import (
     ConvertRequest,
     ConvertAcceptedResponse,
     AudioFormat,
+    SearchResponse,
+    SearchResult,
     TaskStatus,
     TaskStatusResponse,
 )
 from app.downloader import (
     download_audio,
+    search_videos,
     cleanup_task_files,
     DownloaderError,
+    MAX_SEARCH_TERM_LENGTH,
     sanitize_log_text,
 )
 
@@ -50,6 +54,13 @@ active_downloads: Dict[str, Dict[str, Any]] = {}
 _background_tasks: set = set()
 
 FRIENDLY_ERROR_MESSAGE = "Não foi possível baixar este vídeo agora. Tente outro link."
+
+SEARCH_EMPTY_TERM_MESSAGE = "Digite um termo para buscar."
+SEARCH_TERM_TOO_LONG_MESSAGE = (
+    f"O termo de busca é muito longo (máximo {MAX_SEARCH_TERM_LENGTH} caracteres)."
+)
+SEARCH_ERROR_MESSAGE = "Não foi possível buscar agora. Tente novamente em instantes."
+SEARCH_TIMEOUT_MESSAGE = "A busca demorou demais. Tente um termo mais específico."
 
 MEDIA_TYPES = {
     "mp3": "audio/mpeg",
@@ -133,6 +144,44 @@ async def convert_video(payload: ConvertRequest):
         task_id=task_id,
         status_url=f"/api/status/{task_id}",
     )
+
+def _is_search_timeout(exc: DownloaderError) -> bool:
+    """Identifica se o DownloaderError da busca veio do timeout do backend."""
+    stderr = getattr(exc, "stderr", None) or ""
+    return "timeout" in stderr.lower() or "tempo limite" in str(exc).lower()
+
+
+@app.get("/api/search", response_model=SearchResponse)
+async def search_videos_route(q: str = Query(...)):
+    """Busca vídeos por nome via yt-dlp (CT-01, RF-07 a RF-10)."""
+    termo = q.strip()
+    if not termo:
+        raise HTTPException(status_code=422, detail=SEARCH_EMPTY_TERM_MESSAGE)
+    if len(termo) > MAX_SEARCH_TERM_LENGTH:
+        raise HTTPException(status_code=422, detail=SEARCH_TERM_TOO_LONG_MESSAGE)
+
+    try:
+        resultados = await search_videos(termo)
+    except DownloaderError as e:
+        raw_stderr = getattr(e, "stderr", None) or str(e)
+        logger.error(
+            "Falha na busca de vídeos. stderr completo do yt-dlp:\n%s",
+            sanitize_log_text(raw_stderr),
+        )
+        if _is_search_timeout(e):
+            raise HTTPException(status_code=504, detail=SEARCH_TIMEOUT_MESSAGE)
+        raise HTTPException(status_code=502, detail=SEARCH_ERROR_MESSAGE)
+    except Exception as e:
+        logger.error(
+            "Erro inesperado na busca de vídeos: %s",
+            sanitize_log_text(str(e)),
+        )
+        raise HTTPException(status_code=502, detail=SEARCH_ERROR_MESSAGE)
+
+    return SearchResponse(
+        resultados=[SearchResult(**item) for item in resultados[:10]]
+    )
+
 
 @app.get(
     "/api/status/{task_id}",
