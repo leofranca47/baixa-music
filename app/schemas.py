@@ -1,6 +1,6 @@
 from enum import Enum
-from typing import Optional
-from pydantic import BaseModel, HttpUrl, field_validator, model_validator
+from typing import List, Optional
+from pydantic import BaseModel, Field, HttpUrl, field_validator, model_validator
 
 
 class AudioFormat(str, Enum):
@@ -51,6 +51,22 @@ class TaskStatusResponse(BaseModel):
         if self.error_message is not None and self.status != TaskStatus.failed:
             raise ValueError("error_message só é permitido quando status é 'failed'.")
         return self
+
+
+class SearchResult(BaseModel):
+    """Item de resultado da busca de vídeos (CT-01, RF-08)."""
+    video_id: str
+    url: str
+    titulo: str
+    canal: str
+    duracao_segundos: Optional[int]
+    thumbnail_url: str
+    visualizacoes: Optional[int] = None
+
+
+class SearchResponse(BaseModel):
+    """Resposta HTTP 200 do GET /api/search (CT-01, RF-08): 0 a 10 itens."""
+    resultados: List[SearchResult] = Field(default_factory=list, max_length=10)
 
 
 class ConvertResponse(BaseModel):

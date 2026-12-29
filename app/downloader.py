@@ -1,13 +1,19 @@
 import asyncio
+import json
 import logging
 import os
 import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
+
+# Timeout máximo (segundos) da busca de vídeos via yt-dlp (RNF-03)
+SEARCH_TIMEOUT_S = 30
+# Limite extra de tamanho do termo de busca (proteção contra abuso)
+MAX_SEARCH_TERM_LENGTH = 200
 
 # Caminho do arquivo de cookies (pode ser configurado via env YTDLP_COOKIES_FILE)
 YTDLP_COOKIES_FILE = os.environ.get("YTDLP_COOKIES_FILE", "/opt/projects/baixa-music/cookies.txt")
@@ -166,6 +172,175 @@ async def download_audio(url: str, audio_format: str, task_id: str) -> DownloadR
     except Exception:
         cleanup_task_files(temp_dir)
         raise
+
+def _normalizar_duracao(valor: Any) -> Optional[int]:
+    """Normaliza duração (int ou string como '3:45') para segundos."""
+    if valor is None or isinstance(valor, bool):
+        return None
+    if isinstance(valor, (int, float)):
+        return max(int(valor), 0)
+    if isinstance(valor, str):
+        texto = valor.strip()
+        if not texto:
+            return None
+        if ":" in texto:
+            try:
+                total = 0
+                for parte in texto.split(":"):
+                    total = total * 60 + int(parte)
+                return max(total, 0)
+            except ValueError:
+                return None
+        try:
+            return max(int(float(texto)), 0)
+        except ValueError:
+            return None
+    return None
+
+
+def _normalizar_visualizacoes(valor: Any) -> Optional[int]:
+    """Normaliza contagem de visualizações quando o yt-dlp fornece o campo."""
+    if valor is None or isinstance(valor, bool):
+        return None
+    if isinstance(valor, (int, float)):
+        return max(int(valor), 0)
+    if isinstance(valor, str):
+        texto = valor.strip().replace(",", "").replace(".", "")
+        if texto.isdigit():
+            return int(texto)
+    return None
+
+
+def _extrair_thumbnail(entrada: Dict[str, Any], video_id: str) -> str:
+    """Extrai URL de miniatura; usa fallback canônico quando ausente."""
+    thumb = entrada.get("thumbnail")
+    if isinstance(thumb, str) and thumb.strip():
+        return thumb.strip()
+    thumbs = entrada.get("thumbnails")
+    if isinstance(thumbs, list):
+        for item in reversed(thumbs):
+            if isinstance(item, dict):
+                url = item.get("url")
+                if isinstance(url, str) and url.strip():
+                    return url.strip()
+            elif isinstance(item, str) and item.strip():
+                return item.strip()
+    return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+
+
+def _normalizar_resultado_busca(entrada: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Converte uma entrada flat do yt-dlp no formato de resultado de busca."""
+    video_id = entrada.get("id") or entrada.get("video_id")
+    if video_id is None:
+        return None
+    video_id = str(video_id).strip()
+    if not video_id:
+        return None
+
+    titulo = entrada.get("title") or entrada.get("fulltitle") or "Sem título"
+    canal = (
+        entrada.get("channel")
+        or entrada.get("uploader")
+        or entrada.get("channel_name")
+        or "Canal desconhecido"
+    )
+    duracao_bruta = entrada.get("duration")
+    if duracao_bruta is None:
+        duracao_bruta = entrada.get("duration_string")
+
+    return {
+        "video_id": video_id,
+        "url": f"https://www.youtube.com/watch?v={video_id}",
+        "titulo": str(titulo),
+        "canal": str(canal),
+        "duracao_segundos": _normalizar_duracao(duracao_bruta),
+        "thumbnail_url": _extrair_thumbnail(entrada, video_id),
+        "visualizacoes": _normalizar_visualizacoes(entrada.get("view_count")),
+    }
+
+
+async def search_videos(termo: str) -> List[Dict[str, Any]]:
+    """
+    Busca vídeos no YouTube via yt-dlp (ytsearch10 + extração flat), sem baixar
+    mídia (RF-07, RF-08, RF-13). Executa com args explícitos e shell=False
+    (RNF-01), com timeout de 30s e kill do subprocesso (RNF-03).
+    """
+    if len(termo) > MAX_SEARCH_TERM_LENGTH:
+        raise DownloaderError(
+            f"O termo de busca é muito longo (máximo {MAX_SEARCH_TERM_LENGTH} caracteres).",
+            stderr="termo de busca excede o limite de 200 caracteres",
+        )
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--flat-playlist",
+        "--print", "json",
+        "--no-warnings",
+        f"ytsearch10:{termo}",
+    ]
+
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except OSError as exc:
+        raise DownloaderError("Não foi possível iniciar a busca.", stderr=str(exc)) from exc
+
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            process.communicate(), timeout=SEARCH_TIMEOUT_S
+        )
+    except asyncio.TimeoutError:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+        await process.wait()
+        raise DownloaderError(
+            "A busca excedeu o tempo limite.",
+            stderr=f"timeout ao executar yt-dlp na busca após {SEARCH_TIMEOUT_S}s",
+        )
+
+    raw_stderr = (stderr or b"").decode(errors="replace")
+    if process.returncode != 0:
+        error_msg = raw_stderr.strip() or "Erro desconhecido ao buscar vídeos com yt-dlp."
+        raise DownloaderError(error_msg, stderr=raw_stderr or error_msg)
+
+    stdout_text = (stdout or b"").decode(errors="replace")
+    entradas: List[Any] = []
+    for linha in stdout_text.splitlines():
+        linha = linha.strip()
+        if not linha:
+            continue
+        try:
+            dado = json.loads(linha)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(dado, dict):
+            entradas.append(dado)
+        elif isinstance(dado, list):
+            entradas.extend(dado)
+
+    resultados: List[Dict[str, Any]] = []
+    for entrada in entradas:
+        if not isinstance(entrada, dict):
+            continue
+        normalizado = _normalizar_resultado_busca(entrada)
+        if normalizado is not None:
+            resultados.append(normalizado)
+
+    if not resultados and stdout_text.strip():
+        raise DownloaderError(
+            "Não foi possível interpretar os resultados da busca.",
+            stderr=stdout_text,
+        )
+
+    return resultados[:10]
+
 
 def cleanup_task_files(temp_dir: str) -> None:
     """Remove o diretório temporário e quaisquer arquivos nele contidos."""

@@ -1,7 +1,9 @@
+import asyncio
+import json
 import os
 import pytest
 from unittest.mock import patch, AsyncMock, MagicMock
-from app.downloader import download_audio, cleanup_task_files, DownloaderError
+from app.downloader import download_audio, cleanup_task_files, DownloaderError, search_videos
 
 @pytest.fixture
 def anyio_backend():
@@ -325,3 +327,129 @@ async def test_download_audio_baixa_cookies_file_missing_no_flag(tmp_path, monke
 
         assert "--cookies" not in cmd
         cleanup_task_files(result.temp_dir)
+
+
+def _make_search_proc(stdout=b"", stderr=b"", returncode=0):
+    proc = MagicMock()
+    proc.returncode = returncode
+    proc.communicate = AsyncMock(return_value=(stdout, stderr))
+    return proc
+
+
+@pytest.mark.anyio
+async def test_search_videos_uses_ytsearch10_flat_and_no_extract_audio():
+    payload = json.dumps(
+        {
+            "id": "jNQXAC9IVRw",
+            "title": "Me at the zoo",
+            "channel": "jawed",
+            "duration": 19,
+            "view_count": 350000000,
+        }
+    ).encode("utf-8")
+    fake_proc = _make_search_proc(stdout=payload)
+    with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
+        mock_exec.return_value = fake_proc
+        resultados = await search_videos("me at the zoo")
+
+    cmd = list(mock_exec.call_args[0])
+    kwargs = mock_exec.call_args.kwargs
+    assert "ytsearch10:me at the zoo" in cmd
+    assert sum(1 for arg in cmd if str(arg).startswith("ytsearch10:")) == 1
+    assert "--flat-playlist" in cmd
+    assert "--print" in cmd
+    assert cmd[cmd.index("--print") + 1] == "json"
+    assert "--extract-audio" not in cmd
+    assert "-o" not in cmd
+    assert not kwargs.get("shell", False)
+    assert len(resultados) == 1
+    assert resultados[0]["video_id"] == "jNQXAC9IVRw"
+
+
+@pytest.mark.anyio
+async def test_search_videos_metacharacters_pass_untouched_as_single_arg():
+    termo = '; rm -rf / $(echo pwned) `id` | cat'
+    fake_proc = _make_search_proc()
+    with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
+        mock_exec.return_value = fake_proc
+        await search_videos(termo)
+
+    cmd = list(mock_exec.call_args[0])
+    kwargs = mock_exec.call_args.kwargs
+    assert f"ytsearch10:{termo}" in cmd
+    assert sum(1 for arg in cmd if str(arg).startswith("ytsearch10:")) == 1
+    assert not kwargs.get("shell", False)
+
+
+@pytest.mark.anyio
+async def test_search_videos_normalizes_duration_views_and_thumbnail():
+    entries = [
+        {"id": "abc", "title": "A", "channel": "Canal C", "duration": "3:45", "view_count": 1234},
+        {"id": "def", "title": "B", "uploader": "Uploader U", "duration": "1:02:03"},
+    ]
+    payload = "\n".join(json.dumps(e) for e in entries).encode("utf-8")
+    fake_proc = _make_search_proc(stdout=payload)
+    with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
+        mock_exec.return_value = fake_proc
+        resultados = await search_videos("x")
+
+    assert resultados[0]["duracao_segundos"] == 225
+    assert resultados[0]["canal"] == "Canal C"
+    assert resultados[0]["visualizacoes"] == 1234
+    assert resultados[0]["url"] == "https://www.youtube.com/watch?v=abc"
+    assert resultados[0]["thumbnail_url"] == "https://i.ytimg.com/vi/abc/hqdefault.jpg"
+    assert resultados[1]["duracao_segundos"] == 3723
+    assert resultados[1]["canal"] == "Uploader U"
+    assert resultados[1]["visualizacoes"] is None
+    assert resultados[1]["thumbnail_url"] == "https://i.ytimg.com/vi/def/hqdefault.jpg"
+
+
+@pytest.mark.anyio
+async def test_search_videos_limits_to_ten_results():
+    payload = "\n".join(
+        json.dumps({"id": f"vid{i}", "title": f"T{i}"}) for i in range(12)
+    ).encode("utf-8")
+    fake_proc = _make_search_proc(stdout=payload)
+    with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
+        mock_exec.return_value = fake_proc
+        resultados = await search_videos("x")
+    assert len(resultados) == 10
+
+
+@pytest.mark.anyio
+async def test_search_videos_process_failure_raises_downloader_error():
+    fake_proc = _make_search_proc(stderr=b"ERROR: search failed", returncode=1)
+    with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
+        mock_exec.return_value = fake_proc
+        with pytest.raises(DownloaderError) as exc_info:
+            await search_videos("x")
+    assert "ERROR: search failed" in str(exc_info.value)
+    assert exc_info.value.stderr == "ERROR: search failed"
+
+
+@pytest.mark.anyio
+async def test_search_videos_timeout_kills_process(monkeypatch):
+    monkeypatch.setattr("app.downloader.SEARCH_TIMEOUT_S", 0.05)
+    fake_proc = MagicMock()
+
+    async def slow_communicate():
+        await asyncio.sleep(10)
+        return b"", b""
+
+    fake_proc.communicate = slow_communicate
+    fake_proc.wait = AsyncMock(return_value=0)
+    with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
+        mock_exec.return_value = fake_proc
+        with pytest.raises(DownloaderError):
+            await search_videos("x")
+    assert fake_proc.kill.called
+    fake_proc.wait.assert_awaited()
+
+
+@pytest.mark.anyio
+async def test_search_videos_rejects_term_over_200_chars():
+    with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
+        with pytest.raises(DownloaderError) as exc_info:
+            await search_videos("a" * 201)
+        mock_exec.assert_not_called()
+    assert "200" in str(exc_info.value)

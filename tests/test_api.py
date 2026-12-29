@@ -11,6 +11,8 @@ from app.schemas import (
     AudioFormat,
     ConvertAcceptedResponse,
     ConvertRequest,
+    SearchResponse,
+    SearchResult,
     TaskStatus,
     TaskStatusResponse,
 )
@@ -193,6 +195,30 @@ def test_convert_accepted_response_schema():
     assert resp.status_url == "/api/status/abc"
     with pytest.raises(ValidationError):
         ConvertAcceptedResponse(task_id="abc")
+
+
+def test_search_response_schema():
+    item = {
+        "video_id": "jNQXAC9IVRw",
+        "url": "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+        "titulo": "Me at the zoo",
+        "canal": "jawed",
+        "duracao_segundos": 19,
+        "thumbnail_url": "https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg",
+    }
+    result = SearchResult(**item)
+    assert result.video_id == "jNQXAC9IVRw"
+    assert result.visualizacoes is None
+
+    resp = SearchResponse(resultados=[result])
+    assert len(resp.resultados) == 1
+    assert resp.resultados[0].titulo == "Me at the zoo"
+
+    with pytest.raises(ValidationError):
+        SearchResult(video_id="abc", url="https://y", titulo="t", canal="c")
+
+    with pytest.raises(ValidationError):
+        SearchResponse(resultados=[result] * 11)
 
 
 def test_task_status_schema_accepts_all_four_states():
