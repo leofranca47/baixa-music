@@ -27,6 +27,74 @@ async def test_get_root_serves_html():
         assert "text/html" in response.headers.get("content-type", "")
         assert "Baixa YouTube" in response.text
 
+ADS_TXT_LINE = "google.com, pub-2371359565933407, DIRECT, f08c47fec0942fa0"
+ADS_SCRIPT_CLIENT = "adsbygoogle.js?client=ca-pub-2371359565933407"
+# SHA-256 do trecho <body>...</html> de app/static/index.html no estado pré-feature.
+PRE_FEATURE_BODY_SHA256 = "e65edb0388aca2e450d2b0186d0adcca7de509754d3198e666c13e46ad6c884f"
+
+
+def _extract_body(html: str) -> str:
+    start = html.index("<body")
+    return html[start:]
+
+
+@pytest.mark.anyio
+async def test_ads_txt_endpoint_returns_exact_line():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/ads.txt")
+        assert response.status_code == 200
+        assert "text/plain" in response.headers.get("content-type", "")
+        assert response.text.strip() == ADS_TXT_LINE
+    import os
+    from app.main import STATIC_DIR
+    ads_path = os.path.join(STATIC_DIR, "ads.txt")
+    assert os.path.exists(ads_path)
+    with open(ads_path, "r", encoding="utf-8") as f:
+        assert f.read().strip() == ADS_TXT_LINE
+
+
+@pytest.mark.anyio
+async def test_ads_script_present_once_in_head():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/")
+        assert response.status_code == 200
+        html = response.text
+    assert html.count(ADS_SCRIPT_CLIENT) == 1
+    head_start = html.index("<head>")
+    head_end = html.index("</head>")
+    head = html[head_start:head_end]
+    assert ADS_SCRIPT_CLIENT in head
+    script_tag = (
+        '<script async src="https://pagead2.googlesyndication.com/pagead/js/'
+        'adsbygoogle.js?client=ca-pub-2371359565933407" crossorigin="anonymous"></script>'
+    )
+    assert script_tag in head
+    assert "async" in script_tag
+    assert 'crossorigin="anonymous"' in script_tag
+
+
+@pytest.mark.anyio
+async def test_no_visible_ad_blocks():
+    import re
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/")
+        assert response.status_code == 200
+        html = response.text
+    for match in re.finditer(r"<ins\b[^>]*>", html, flags=re.IGNORECASE):
+        assert "adsbygoogle" not in match.group(0)
+
+
+@pytest.mark.anyio
+async def test_body_unchanged_by_ads_verification():
+    import hashlib
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/")
+        assert response.status_code == 200
+        html = response.text
+    body = _extract_body(html)
+    assert hashlib.sha256(body.encode("utf-8")).hexdigest() == PRE_FEATURE_BODY_SHA256
+
+
 @pytest.mark.anyio
 async def test_convert_invalid_payload():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
