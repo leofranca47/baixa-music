@@ -1,0 +1,6 @@
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Watchdog de cookies do baixa-music (4x/dia, a cada 6h)
+# Instalar em /etc/cron.d/baixa-cookie-watchdog com modo 0644.
+# Segredos ficam em /opt/projects/baixa-music/watchdog.env (modo 0600, fora do repo).
+0 */6 * * * root cd /opt/projects/baixa-music && set -a && . ./watchdog.env && set +a && flock -n /var/lock/baixa-cookie-watchdog.lock .venv/bin/python scripts/cookie_watchdog.py >> /var/log/baixa-cookie-watchdog.log 2>&1

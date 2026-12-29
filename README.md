@@ -131,6 +131,15 @@ do sistema (`/etc/cron.d/baixa-ytdlp-update`) executando
 Detalhes completos em
 `.spec/features/corrigir-baixa-musicas-na-vps/evidence/atualizacao-ytdlp.md`.
 
+### Watchdog de cookies (alerta no Telegram)
+
+Na VPS, um watchdog executa um download de teste a cada 6 horas com a mesma
+configuração do app (proxy + cookies). Em caso de falha (cookie invalidado,
+DRM experiment, bot-check ou outro erro), notifica o operador via Telegram com
+diagnóstico e passo a passo; em sucesso, fica silencioso. Veja o guia completo
+de variáveis de ambiente, categorias e instalação do cron em
+[docs/cookies-watchdog.md](docs/cookies-watchdog.md).
+
 ### Ações manuais necessárias do Leonardo
 
 1. **Cookies (se a VPS voltar a pedir login em vídeos):** exportar o

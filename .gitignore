@@ -42,6 +42,9 @@ htmlcov/
 .idea/
 .DS_Store
 
+# Segredos do watchdog de cookies (token/chat ID/proxy) — só na VPS
+watchdog.env
+
 # Sessão do YouTube do usuário — nunca commitar
 cookies.txt
 *.cookies.txt
