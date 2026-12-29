@@ -384,6 +384,7 @@
 
       setLoading(true);
       showStatus('loading', 'Processando com yt-dlp e ffmpeg', 'Aguarde enquanto extraímos e convertemos a faixa de áudio...');
+      statusCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
       try {
         const response = await fetch('/api/convert', {
