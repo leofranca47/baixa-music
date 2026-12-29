@@ -91,3 +91,76 @@ WATCHDOG_EXIT=0
 
 - Restaurar `watchdog.env` de `/root/watchdog.env.bak.20261229` e os arquivos de `/opt/baixa-music-fallback/` para `/opt/projects/baixa-music/`.
 - `systemctl restart baixa-music` (1 worker).
+
+---
+
+# 07 (continuação) — Validação final pela interface do site em produção (T12)
+
+- **Data (UTC):** 2026-12-29 21:00–21:05
+- **Site:** https://baixa.lgfsoft.com.br/ (VPS `root@2.24.101.80`, `/opt/projects/baixa-music`)
+- **Cobre:** RF-08, RF-11, RNF-03 (T12); UI-01 (texto informativo já deployado no site)
+- **Método:** navegação real na interface em produção (Chromium headless/Playwright), exercitando os mesmos formulários e endpoints da SPA (`GET /`, `GET /api/search`, `POST /api/convert`, `GET /api/status/{id}`, `GET /api/download/{id}`) — não apenas CLI.
+- **Código em produção:** `app/main.py` e `app/downloader.py` idênticos ao repositório local (`sha256` conferido); `app/static/index.html` do T10 (texto informativo de cookies) deployado nesta validação (backup do anterior em `/root/baixa-index.html.bak.20261229`; `sha256` do novo: `56e18f9296715149b26b3241ee0e81740fcd09f3806d95aafb34894def007bfb`). Sem reinício necessário para HTML estático.
+
+## Configuração vencedora ativa no momento da validação (proxy-only)
+
+- Drop-in `/etc/systemd/system/baixa-music.service.d/proxy.conf` (`0600`): apenas `BAIXA_PROXY_URL` com sessão fixa + país Brasil embutidos no login (valor mascarado — RNF-01).
+- **Sem `BAIXA_COOKIES_FILE`** e **sem `BAIXA_PLAYER_CLIENTS`** no ambiente do processo (`BAIXA_PROXY_URL=<SET>`; `COOKIES_DEFAULT=no` para `/opt/projects/baixa-music/cookies.txt`).
+- Serviço `baixa-music` ativo com **1 único worker** (`uvicorn app.main:app --host 127.0.0.1 --port 9005`, 1 processo uvicorn).
+- Cookies de fallback permanecem fora do caminho padrão, em `/opt/baixa-music-fallback/` (`0700`; arquivos `0600`).
+
+## Fluxos validados pela interface
+
+### (a) Download completo de conteúdo geral SEM cookies (RF-08, RNF-03)
+
+- **Passos na tela:** abrir https://baixa.lgfsoft.com.br/ → colar `https://www.youtube.com/watch?v=dQw4w9WgXcQ` no campo “URL do Vídeo” → formato padrão `MP3` → clicar “Converter e Baixar” → aguardar status.
+- **Resultado na tela:** `Conversão Concluída!` / `Seu áudio está pronto para baixar.`; botão “Baixar Novamente” apontando para `/api/download/<task_id>`; download automático disparado pela SPA.
+- **Arquivo baixado:** `Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster).mp3`
+  - Tamanho: **6.403.148 bytes**
+  - `ffprobe`: `format_name=mp3`, duração `213.043084`s
+  - Integridade: `file` identifica “Audio file with ID3 version 2.4.0, contains: MPEG ADTS, layer III, v1, variable bitrate, 44.1 kHz, Stereo”
+- **Sem cookies:** processo sem `BAIXA_COOKIES_FILE` e caminho padrão de cookies inexistente (ver configuração acima) — download 100% proxy-only.
+
+### (b) Busca por termo retornando resultados na tela (RF-11)
+
+- **Passos na tela:** digitar `Rick Astley Never Gonna Give You Up` no campo “Buscar Vídeos” → clicar “Buscar”.
+- **Resultado na tela:** **10 resultados** renderizados em cards com miniatura, título, canal, duração/visualizações e botão “Baixar”; sem mensagem de erro.
+- **Primeiro resultado exibido:** `Rick Astley - Never Gonna Give You Up (Official Video) (4K Remaster)` — canal `Rick Astley` — `3:34 • 1.851.043.827 visualizações` — botão `Baixar`.
+
+### (c) Conversão iniciada por URL colada (RF-11)
+
+- **Passos na tela:** colar `https://www.youtube.com/watch?v=dQw4w9WgXcQ` diretamente no formulário “URL do Vídeo” (sem usar a busca) → clicar “Converter e Baixar”.
+- **Resultado na tela:** `Conversão Concluída!` / `Seu áudio está pronto para baixar.`; `href` do botão de download `/api/download/dab7c3ab-0c1d-4408-8d2d-3dbd68d9bcf3`; arquivo MP3 de 6.403.148 bytes baixado pela própria SPA (mesmo arquivo de (a)).
+- **Busca + colar URL:** ambos os fluxos de entrada da SPA continuam operacionais pós-mudança.
+
+### (d) Música de gravadora conforme o fallback documentado (RF-08/RF-09, RNF-03)
+
+- **Tentativa 1 — configuração vencedora proxy-only (sem cookies):** colar `https://www.youtube.com/watch?v=EFXAWHXU5Rs` (Sony Music BR) no formulário → clicar “Converter e Baixar”.
+  - **Resultado na tela:** `Falha na Conversão` / `Não foi possível baixar este vídeo agora. Tente outro link.` (mensagem fixa pt-BR; nenhum stderr técnico exposto ao cliente — RNF-01/contrato).
+  - **Log do servidor (sanitizado):** `ERROR: [youtube] EFXAWHXU5Rs: Requested format is not available. Use --list-formats for a list of available formats` — mesma limitação DRM documentada (issue yt-dlp #12563), comportamento esperado no caso parcial.
+- **Tentativa 2 — fallback documentado de cookies de servidor:** para validar o caminho de fallback, foi temporariamente adicionado `BAIXA_COOKIES_FILE=/opt/baixa-music-fallback/cookies.txt` ao drop-in do systemd (backup do drop-in em `/root/proxy.conf.bak.phase5.20261229`, modo `0600`), com restart do serviço; repetida a mesma URL pela interface.
+  - **Resultado na tela:** `Falha na Conversão` / `Não foi possível baixar este vídeo agora. Tente outro link.`
+  - **Log do servidor (sanitizado):** `ERROR: [youtube] EFXAWHXU5Rs: Requested format is not available...` — na data da validação a onda de DRM do YouTube (issue #12563) ainda bloqueou mesmo com os cookies de fallback carregados; o arquivo de fallback existe fora do repositório (`/opt/baixa-music-fallback/cookies.txt`, `0600`) e o mecanismo de configuração por `BAIXA_COOKIES_FILE` está documentado no README.
+  - **Restauração imediata:** drop-in restaurado do backup, `systemctl daemon-reload && systemctl restart baixa-music`; confirmado `ActiveState=active`, 1 worker, ambiente apenas com `BAIXA_PROXY_URL=<SET>` (sem `BAIXA_COOKIES_FILE`) e `COOKIES_DEFAULT=no`.
+
+## Contrato HTTP / UI observados em produção
+
+| Verificação | Resultado |
+|---|---|
+| `GET /` (SPA) | `200`, HTML com bloco `#cookies-info` visível: “Sobre cookies (último recurso opcional)”, aviso de servidor e “conta Google separada, nunca a sua conta principal”; sem formulário/input de cookies |
+| `POST /api/cookies` | `404` (rota removida — RF-10/CT-01) |
+| `GET /ads.txt` | `404` |
+| `GET /api/search?q=...` | `200` com 10 resultados exibidos na tela |
+| `POST /api/convert` → `GET /api/status/{id}` → `GET /api/download/{id}` | Fluxo completo até o arquivo MP3 baixado pela SPA |
+| Erro de música de gravadora | Mensagem fixa pt-BR na tela; stderr completo apenas no log do servidor sanitizado |
+
+## Critérios de aceite (T12)
+
+| Critério | Resultado |
+|---|---|
+| (a) Download completo de conteúdo geral SEM cookies pela interface em produção com configuração vencedora | **PASSOU** — MP3 6.403.148 bytes / 213.04s baixado via SPA com proxy sticky BR e sem cookies (`BAIXA_COOKIES_FILE` ausente; caminho padrão inexistente) |
+| (b) Busca por termo retornando resultados na tela | **PASSOU** — 10 resultados renderizados com cards e botão “Baixar” |
+| (c) Conversão iniciada por URL colada | **PASSOU** — status `Conversão Concluída!` e download automático pela SPA |
+| (d) Música de gravadora conforme fallback documentado | **DOCUMENTADO** — sem cookies falha com mensagem fixa e DRM upstream (#12563); fallback de servidor via `BAIXA_COOKIES_FILE` foi exercitado e manteve a mesma limitação de DRM na data; configuração vencedora restaurada imediatamente |
+| RNF-03 (validação pela interface, não só CLI) | **PASSOU** — todos os fluxos acima executados na interface real do site em produção |
+| RNF-01 | **PASSOU** — nenhum segredo (proxy, sessão, senha, cookies, token) presente neste artefato; saídas sanitizadas |

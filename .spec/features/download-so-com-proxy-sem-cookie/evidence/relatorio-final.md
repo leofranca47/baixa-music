@@ -69,8 +69,20 @@ Cada tentativa foi executada de forma fresca e datada, uma correção por vez, c
 | `04-sticky-br.md` | Tentativa 1 — sticky + BR (RF-04/RF-05) |
 | `05-player-clients.md` | Tentativa 2 — player clients via env (RF-04/RF-06) |
 | `06-po-token.md` | Tentativa 3 — provider bgutil verificado (RF-04/RF-07) |
-| `07-validacao-final.md` | Deploy da configuração vencedora + watchdog (T09) |
+| `07-validacao-final.md` | Deploy da configuração vencedora + watchdog (T09) e validação final pela interface em produção (T12) |
 | `relatorio-final.md` | Este relatório (RF-08/RF-09) |
+
+## Validação final da suíte pytest (T13)
+
+- **Data (UTC):** 2026-12-29 21:05
+- **Comando:** `/home/leofranca47/Projects/baixa-youtube/.venv/bin/pytest /home/leofranca47/Projects/baixa-youtube/tests/`
+- **Resultado:** **77 passed em 0.50s** — 100% verde, sem falhas ou skips.
+  - `tests/test_api.py`: 32 testes (inclui o teste novo do texto informativo de cookies da SPA, T10/UI-01)
+  - `tests/test_cookie_watchdog.py`: 23 casos (20 funções, 1 parametrizada com 4 casos)
+  - `tests/test_downloader.py`: 22 testes (inclui os 2 testes novos de seleção de player client via `BAIXA_PLAYER_CLIENTS`, T05/RF-06)
+- **Guard test RF-10/CT-01:** `tests/test_api.py::test_upload_cookies_route_removed_returns_404` **PASSED** (`POST /api/cookies` retorna 404); confirmado também em produção (`POST /api/cookies` → 404).
+- **Superfície HTTP (CT-01):** rotas de API inalteradas — apenas `POST /api/convert`, `GET /api/search`, `GET /api/status/{task_id}` e `GET /api/download/{task_id}` (mais `/`, `/static`, docs padrão do FastAPI); nenhum endpoint novo criado e `/api/cookies` ausente.
+- **Contagem final:** 77 testes coletados, 77 aprovados, 0 falhas.
 
 ## RNF-01 — Segredos
 
