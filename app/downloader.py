@@ -1,10 +1,13 @@
 import asyncio
+import logging
 import os
 import shutil
 import sys
 import tempfile
 from dataclasses import dataclass
-from typing import Any, Dict
+from typing import Any, Dict, Optional
+
+logger = logging.getLogger(__name__)
 
 # Caminho do arquivo de cookies (pode ser configurado via env YTDLP_COOKIES_FILE)
 YTDLP_COOKIES_FILE = os.environ.get("YTDLP_COOKIES_FILE", "/opt/projects/baixa-music/cookies.txt")
@@ -41,7 +44,10 @@ def restaurar_cookies_se_sobrescrito() -> None:
     tmp = YTDLP_COOKIES_FILE + ".tmp"
     shutil.copyfile(backup, tmp)
     os.replace(tmp, YTDLP_COOKIES_FILE)
-    print(f"[cookies] arquivo atual sem sessão logada — restaurado do último upload validado ({backup})")
+    # Nunca logar o caminho/conteúdo do arquivo de cookies (RNF-03).
+    logger.warning(
+        "[cookies] arquivo atual sem sessão logada — restaurado do último upload validado"
+    )
 
 def salvar_cookies(texto: str) -> Dict[str, Any]:
     """
@@ -86,7 +92,35 @@ class DownloadResult:
 
 class DownloaderError(Exception):
     """Exceção levantada quando ocorre erro durante a execução do yt-dlp."""
-    pass
+
+    def __init__(self, message: str, stderr: Optional[str] = None):
+        super().__init__(message)
+        self.stderr = stderr if stderr is not None else message
+
+
+def sanitize_log_text(text: str) -> str:
+    """Remove caminhos e valores de cookies de textos que serão logados (RNF-03)."""
+    if not text:
+        return text
+    candidates = [os.environ.get("BAIXA_COOKIES_FILE"), YTDLP_COOKIES_FILE]
+    sanitized = text
+    for path in candidates:
+        if not path:
+            continue
+        sanitized = sanitized.replace(path, "[cookies]")
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if not line.strip() or line.startswith("#"):
+                        continue
+                    parts = line.rstrip("\r\n").split("\t")
+                    if len(parts) >= 7:
+                        value = parts[-1]
+                        if value:
+                            sanitized = sanitized.replace(value, "[cookie]")
+        except OSError:
+            pass
+    return sanitized
 
 async def download_audio(url: str, audio_format: str, task_id: str) -> DownloadResult:
     """
@@ -144,7 +178,8 @@ async def download_audio(url: str, audio_format: str, task_id: str) -> DownloadR
         stdout, stderr = await process.communicate()
 
         if process.returncode != 0:
-            error_msg = stderr.decode(errors="replace").strip() or "Erro desconhecido ao processar com yt-dlp."
+            raw_stderr = stderr.decode(errors="replace")
+            error_msg = raw_stderr.strip() or "Erro desconhecido ao processar com yt-dlp."
             if "Sign in to confirm" in error_msg:
                 if not os.path.isfile(YTDLP_COOKIES_FILE):
                     error_msg += (
@@ -158,7 +193,7 @@ async def download_audio(url: str, audio_format: str, task_id: str) -> DownloadR
                         " navegador deslogado. Reexporte logado e substitua o arquivo."
                     )
             cleanup_task_files(temp_dir)
-            raise DownloaderError(error_msg)
+            raise DownloaderError(error_msg, stderr=raw_stderr or error_msg)
 
         # Procura o arquivo gerado com a extensão esperada
         target_files = [

@@ -1,10 +1,20 @@
 from enum import Enum
-from pydantic import BaseModel, HttpUrl, field_validator
+from typing import Optional
+from pydantic import BaseModel, HttpUrl, field_validator, model_validator
+
 
 class AudioFormat(str, Enum):
     mp3 = "mp3"
     m4a = "m4a"
     wav = "wav"
+
+
+class TaskStatus(str, Enum):
+    pending = "pending"
+    processing = "processing"
+    completed = "completed"
+    failed = "failed"
+
 
 class ConvertRequest(BaseModel):
     url: HttpUrl
@@ -20,7 +30,31 @@ class ConvertRequest(BaseModel):
             raise ValueError("A URL deve iniciar com http:// ou https://")
         return v
 
+
+class ConvertAcceptedResponse(BaseModel):
+    """Resposta HTTP 202 do POST /api/convert (CT-01)."""
+    task_id: str
+    status_url: str
+
+
+class TaskStatusResponse(BaseModel):
+    """Resposta HTTP 200 do GET /api/status/{task_id} (CT-02)."""
+    task_id: str
+    status: TaskStatus
+    download_url: Optional[str] = None
+    error_message: Optional[str] = None
+
+    @model_validator(mode="after")
+    def validate_status_fields(self) -> "TaskStatusResponse":
+        if self.download_url is not None and self.status != TaskStatus.completed:
+            raise ValueError("download_url só é permitido quando status é 'completed'.")
+        if self.error_message is not None and self.status != TaskStatus.failed:
+            raise ValueError("error_message só é permitido quando status é 'failed'.")
+        return self
+
+
 class ConvertResponse(BaseModel):
+    """Schema legado da resposta síncrona de /api/convert (obsoleto)."""
     task_id: str
     title: str
     format: AudioFormat

@@ -2,10 +2,18 @@ import os
 import tempfile
 from unittest.mock import patch, AsyncMock, MagicMock
 import pytest
+from pydantic import ValidationError
 from httpx import AsyncClient, ASGITransport
 
 from app.main import app
 from app.downloader import DownloadResult, download_audio, cleanup_task_files
+from app.schemas import (
+    AudioFormat,
+    ConvertAcceptedResponse,
+    ConvertRequest,
+    TaskStatus,
+    TaskStatusResponse,
+)
 
 @pytest.fixture
 def anyio_backend():
@@ -34,6 +42,34 @@ async def test_convert_invalid_payload():
         response = await client.post("/api/convert", json={"url": "not-a-valid-url", "format": "mp3"})
         assert response.status_code in (400, 422)
 
+async def _wait_for_terminal_status(client, status_url, timeout=5.0):
+    import asyncio
+    import time
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        response = await client.get(status_url)
+        assert response.status_code == 200
+        last = response.json()
+        if last["status"] in ("completed", "failed"):
+            return last
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"Status não finalizou a tempo: {last}")
+
+
+async def _wait_for_task_store(task_id, timeout=5.0):
+    import asyncio
+    import time
+    from app.main import active_downloads
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        data = active_downloads.get(task_id)
+        if data and data.get("status") in (TaskStatus.completed, TaskStatus.failed):
+            return data
+        await asyncio.sleep(0.01)
+    raise AssertionError(f"Tarefa não finalizou a tempo: {active_downloads.get(task_id)}")
+
+
 @pytest.mark.anyio
 async def test_convert_success():
     fake_temp_dir = tempfile.mkdtemp()
@@ -56,12 +92,149 @@ async def test_convert_success():
                 "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
                 "format": "mp3"
             })
-            assert response.status_code == 200
+            assert response.status_code == 202
             data = response.json()
-            assert data["task_id"] == "test-task-123"
-            assert data["title"] == "Test Song"
-            assert data["format"] == "mp3"
-            assert data["download_url"] == "/api/download/test-task-123"
+            task_id = data["task_id"]
+            assert task_id
+            assert data["status_url"] == f"/api/status/{task_id}"
+            assert "download_url" not in data
+
+            task_data = await _wait_for_task_store(task_id)
+            assert task_data["status"] == TaskStatus.completed
+            assert task_data["file_path"] == fake_file
+
+            dl = await client.get(f"/api/download/{task_id}")
+            assert dl.status_code == 200
+            assert dl.content == b"ID3fakeaudiodata"
+
+
+@pytest.mark.anyio
+async def test_convert_returns_202_immediately_with_slow_download():
+    import asyncio
+    import time
+    from app.main import active_downloads
+
+    release = asyncio.Event()
+    observed_statuses = []
+
+    async def slow_download(url, audio_format, task_id):
+        observed_statuses.append(active_downloads[task_id]["status"])
+        await release.wait()
+        return DownloadResult(
+            task_id=task_id,
+            title="Slow Song",
+            file_path=os.path.join(tempfile.gettempdir(), "slow.mp3"),
+            format=audio_format,
+            temp_dir=tempfile.mkdtemp(),
+        )
+
+    with patch("app.main.download_audio", side_effect=slow_download):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            started = time.monotonic()
+            response = await client.post("/api/convert", json={
+                "url": "https://www.youtube.com/watch?v=slow",
+                "format": "mp3",
+            })
+            elapsed = time.monotonic() - started
+            assert response.status_code == 202
+            assert elapsed < 2.0
+            data = response.json()
+            task_id = data["task_id"]
+            status_url = data["status_url"]
+
+            # A resposta voltou enquanto o download ainda está bloqueado.
+            await asyncio.sleep(0)
+            assert active_downloads[task_id]["status"] == TaskStatus.processing
+            assert observed_statuses == [TaskStatus.processing]
+
+            release.set()
+            task_data = await _wait_for_task_store(task_id)
+            assert task_data["status"] == TaskStatus.completed
+            assert status_url == f"/api/status/{task_id}"
+
+
+@pytest.mark.anyio
+async def test_convert_registers_task_as_pending():
+    from unittest.mock import patch as _patch
+    from app.main import active_downloads
+
+    created = []
+
+    def fake_create_task(coro):
+        created.append(coro)
+        coro.close()
+        return MagicMock()
+
+    with _patch("app.main.asyncio.create_task", side_effect=fake_create_task):
+        with patch("app.main.download_audio", new_callable=AsyncMock) as mock_download:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                response = await client.post("/api/convert", json={
+                    "url": "https://www.youtube.com/watch?v=pending",
+                    "format": "mp3",
+                })
+                assert response.status_code == 202
+                task_id = response.json()["task_id"]
+                assert active_downloads[task_id]["status"] == TaskStatus.pending
+                mock_download.assert_not_awaited()
+    active_downloads.pop(task_id, None)
+
+def test_convert_request_and_format_unchanged():
+    req = ConvertRequest(url="https://www.youtube.com/watch?v=abc", format="m4a")
+    assert req.format == AudioFormat.m4a
+    with pytest.raises(ValidationError):
+        ConvertRequest(url="ftp://example.com/video", format="mp3")
+    with pytest.raises(ValidationError):
+        ConvertRequest(url="https://example.com/video", format="exe")
+
+
+def test_convert_accepted_response_schema():
+    resp = ConvertAcceptedResponse(task_id="abc", status_url="/api/status/abc")
+    assert resp.task_id == "abc"
+    assert resp.status_url == "/api/status/abc"
+    with pytest.raises(ValidationError):
+        ConvertAcceptedResponse(task_id="abc")
+
+
+def test_task_status_schema_accepts_all_four_states():
+    for status in ("pending", "processing", "completed", "failed"):
+        resp = TaskStatusResponse(task_id="t1", status=status)
+        assert resp.status == TaskStatus(status)
+    assert {s.value for s in TaskStatus} == {"pending", "processing", "completed", "failed"}
+    with pytest.raises(ValidationError):
+        TaskStatusResponse(task_id="t1", status="unknown")
+
+
+def test_task_status_schema_conditional_fields():
+    # download_url só em completed
+    ok = TaskStatusResponse(
+        task_id="t1",
+        status=TaskStatus.completed,
+        download_url="/api/download/t1",
+    )
+    assert ok.download_url == "/api/download/t1"
+    for status in (TaskStatus.pending, TaskStatus.processing, TaskStatus.failed):
+        with pytest.raises(ValidationError):
+            TaskStatusResponse(
+                task_id="t1",
+                status=status,
+                download_url="/api/download/t1",
+            )
+
+    # error_message só em failed
+    ok_failed = TaskStatusResponse(
+        task_id="t1",
+        status=TaskStatus.failed,
+        error_message="Não foi possível baixar este vídeo agora. Tente outro link.",
+    )
+    assert ok_failed.error_message.startswith("Não foi possível")
+    for status in (TaskStatus.pending, TaskStatus.processing, TaskStatus.completed):
+        with pytest.raises(ValidationError):
+            TaskStatusResponse(
+                task_id="t1",
+                status=status,
+                error_message="erro",
+            )
+
 
 @pytest.mark.anyio
 async def test_download_file_and_cleanup():
@@ -103,10 +276,227 @@ async def test_convert_yt_dlp_failure():
                 "url": "https://www.youtube.com/watch?v=invalid",
                 "format": "mp3"
             })
-            assert response.status_code == 422
+            assert response.status_code == 202
             data = response.json()
-            assert "Erro ao processar áudio" in data["detail"]
-            assert "Video unavailable" in data["detail"]
+            task_data = await _wait_for_task_store(data["task_id"])
+            assert task_data["status"] == TaskStatus.failed
+            assert task_data["error_message"] == (
+                "Não foi possível baixar este vídeo agora. Tente outro link."
+            )
+            assert "Video unavailable" not in task_data["error_message"]
+
+@pytest.mark.anyio
+async def test_status_endpoint_all_states():
+    from app.main import active_downloads
+    ids = {
+        "status-pending": {
+            "status": TaskStatus.pending,
+        },
+        "status-processing": {
+            "status": TaskStatus.processing,
+        },
+        "status-completed": {
+            "status": TaskStatus.completed,
+            "file_path": "/tmp/x.mp3",
+        },
+        "status-failed": {
+            "status": TaskStatus.failed,
+            "error_message": "Não foi possível baixar este vídeo agora. Tente outro link.",
+        },
+    }
+    active_downloads.update(ids)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            pending = await client.get("/api/status/status-pending")
+            assert pending.status_code == 200
+            assert pending.json() == {"task_id": "status-pending", "status": "pending"}
+
+            processing = await client.get("/api/status/status-processing")
+            assert processing.status_code == 200
+            assert processing.json() == {"task_id": "status-processing", "status": "processing"}
+
+            completed = await client.get("/api/status/status-completed")
+            assert completed.status_code == 200
+            assert completed.json() == {
+                "task_id": "status-completed",
+                "status": "completed",
+                "download_url": "/api/download/status-completed",
+            }
+
+            failed = await client.get("/api/status/status-failed")
+            assert failed.status_code == 200
+            assert failed.json() == {
+                "task_id": "status-failed",
+                "status": "failed",
+                "error_message": "Não foi possível baixar este vídeo agora. Tente outro link.",
+            }
+    finally:
+        for task_id in ids:
+            active_downloads.pop(task_id, None)
+
+
+@pytest.mark.anyio
+async def test_status_endpoint_unknown_task_returns_404():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/api/status/nao-existe")
+        assert response.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_status_endpoint_failure_hides_stderr():
+    from app.main import active_downloads
+    task_id = "status-failed-hidden-log"
+    active_downloads[task_id] = {
+        "status": TaskStatus.failed,
+        "error_message": "Não foi possível baixar este vídeo agora. Tente outro link.",
+    }
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.get(f"/api/status/{task_id}")
+            assert response.status_code == 200
+            data = response.json()
+            assert data["status"] == "failed"
+            assert data["error_message"] == (
+                "Não foi possível baixar este vídeo agora. Tente outro link."
+            )
+            assert "Traceback" not in response.text
+            assert "stderr" not in response.text.lower()
+            assert "ERROR:" not in response.text
+    finally:
+        active_downloads.pop(task_id, None)
+
+
+@pytest.mark.anyio
+async def test_status_endpoint_completed_after_convert():
+    fake_temp_dir = tempfile.mkdtemp()
+    fake_file = os.path.join(fake_temp_dir, "song.mp3")
+    with open(fake_file, "wb") as f:
+        f.write(b"data")
+    mock_result = DownloadResult(
+        task_id="ignored",
+        title="Song",
+        file_path=fake_file,
+        format="mp3",
+        temp_dir=fake_temp_dir,
+    )
+    with patch("app.main.download_audio", new_callable=AsyncMock) as mock_download:
+        mock_download.return_value = mock_result
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/convert", json={
+                "url": "https://www.youtube.com/watch?v=done",
+                "format": "mp3",
+            })
+            assert response.status_code == 202
+            data = response.json()
+            status_data = await _wait_for_terminal_status(client, data["status_url"])
+            assert status_data == {
+                "task_id": data["task_id"],
+                "status": "completed",
+                "download_url": f"/api/download/{data['task_id']}",
+            }
+
+
+@pytest.mark.anyio
+async def test_status_endpoint_failed_after_convert():
+    from app.downloader import DownloaderError
+    with patch("app.main.download_audio", new_callable=AsyncMock) as mock_download:
+        mock_download.side_effect = DownloaderError("ERROR: Video unavailable")
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/convert", json={
+                "url": "https://www.youtube.com/watch?v=fail",
+                "format": "mp3",
+            })
+            assert response.status_code == 202
+            data = response.json()
+            status_data = await _wait_for_terminal_status(client, data["status_url"])
+            assert status_data["status"] == "failed"
+            assert status_data["error_message"] == (
+                "Não foi possível baixar este vídeo agora. Tente outro link."
+            )
+            assert "Video unavailable" not in status_data["error_message"]
+            assert "Video unavailable" not in str(status_data)
+
+
+@pytest.mark.anyio
+async def test_failure_response_hides_stderr_and_logs_full_stderr_with_task_id(caplog):
+    import logging
+    from app.downloader import DownloaderError
+
+    full_stderr = (
+        "ERROR: [youtube] abc: Video unavailable\n"
+        "WARNING: [youtube] abc: some warning detail\n"
+        "line3 technical detail"
+    )
+    caplog.set_level(logging.ERROR)
+    with patch("app.main.download_audio", new_callable=AsyncMock) as mock_download:
+        mock_download.side_effect = DownloaderError(
+            "Erro ao processar áudio: video indisponível",
+            stderr=full_stderr,
+        )
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/convert", json={
+                "url": "https://www.youtube.com/watch?v=logfail",
+                "format": "mp3",
+            })
+            assert response.status_code == 202
+            data = response.json()
+            task_id = data["task_id"]
+            status_data = await _wait_for_terminal_status(client, data["status_url"])
+            assert status_data["status"] == "failed"
+            assert status_data["error_message"] == (
+                "Não foi possível baixar este vídeo agora. Tente outro link."
+            )
+            assert "Video unavailable" not in response.text
+            assert "Video unavailable" not in str(status_data)
+            assert "line3 technical detail" not in str(status_data)
+
+    error_records = [
+        r for r in caplog.records
+        if r.levelno == logging.ERROR and getattr(r, "task_id", None) == task_id
+    ]
+    assert error_records, "Nenhum log ERROR com task_id encontrado"
+    assert any(full_stderr in r.getMessage() for r in error_records)
+
+
+@pytest.mark.anyio
+async def test_cookies_path_and_content_never_logged_or_returned(caplog, monkeypatch, tmp_path):
+    import logging
+    from app.downloader import DownloaderError
+
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text(
+        "# Netscape HTTP Cookie File\n"
+        ".youtube.com\tTRUE\t/\tTRUE\t9999999999\tSID\tSUPERSECRET123\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("BAIXA_COOKIES_FILE", str(cookies))
+    caplog.set_level(logging.DEBUG)
+
+    stderr_with_cookie = (
+        f"ERROR: failed loading cookies from {cookies}\n"
+        "SUPERSECRET123"
+    )
+    with patch("app.main.download_audio", new_callable=AsyncMock) as mock_download:
+        mock_download.side_effect = DownloaderError(
+            "erro interno",
+            stderr=stderr_with_cookie,
+        )
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/convert", json={
+                "url": "https://www.youtube.com/watch?v=cookie",
+                "format": "mp3",
+            })
+            data = response.json()
+            status_data = await _wait_for_terminal_status(client, data["status_url"])
+            assert status_data["status"] == "failed"
+
+    assert str(cookies) not in caplog.text
+    assert str(cookies) not in response.text
+    assert str(cookies) not in str(status_data)
+    assert "SUPERSECRET123" not in caplog.text
+    assert "SUPERSECRET123" not in response.text
+    assert "SUPERSECRET123" not in str(status_data)
+
 
 @pytest.mark.anyio
 async def test_download_not_found():
