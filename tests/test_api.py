@@ -30,6 +30,44 @@ async def test_get_root_serves_html():
         assert "Baixa YouTube" in response.text
 
 @pytest.mark.anyio
+async def test_get_root_frontend_has_search_and_no_embedded_player():
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.get("/")
+        assert response.status_code == 200
+        html = response.text
+
+    # Campo de busca com botão e chamada à API de busca (UI-01, RF-07)
+    assert 'id="search-form"' in html
+    assert 'id="search-input"' in html
+    assert 'id="search-btn"' in html
+    assert "Buscar" in html
+    assert "/api/search?q=" in html
+
+    # Cards com miniatura e botão Baixar; form de URL colada permanece (UI-02, UI-04, RF-12)
+    assert "thumbnail_url" in html
+    assert "Baixar" in html
+    assert 'id="convert-form"' in html
+    assert 'id="url"' in html
+
+    # Sem player embutido nem login Google/YouTube (RF-14, UI-05)
+    lower = html.lower()
+    assert "<iframe" not in lower
+    assert "<video" not in lower
+    assert "<audio" not in lower
+    assert "youtube.com/embed" not in lower
+    assert "accounts.google" not in lower
+    assert "google.com" not in lower
+    assert "youtube.com/accounts" not in lower
+    assert "sign in" not in lower
+    assert "login" not in lower
+
+    # Sem UI de cookies voltada ao usuário (UI-01)
+    assert "cookies-form" not in html
+    assert "cookies-file" not in html
+    assert "cookies-status" not in html
+
+
+@pytest.mark.anyio
 async def test_convert_invalid_payload():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         # Invalid format
@@ -682,8 +720,7 @@ async def test_search_success_returns_200_with_results():
     for item in data["resultados"]:
         for campo in ("video_id", "url", "titulo", "canal", "thumbnail_url"):
             assert isinstance(item[campo], str) and item[campo]
-        assert "duracao_segundos" in item
-        assert item["duracao_segundos"] is None or item["duracao_segundos"] >= 0
+        assert isinstance(item["duracao_segundos"], int) and item["duracao_segundos"] > 0
     assert data["resultados"][0]["visualizacoes"] == 1000
     assert data["resultados"][1]["visualizacoes"] is None
 

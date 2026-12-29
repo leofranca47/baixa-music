@@ -29,6 +29,35 @@
 
     <!-- Main Card -->
     <div class="bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl backdrop-blur-sm relative overflow-hidden">
+      <!-- Busca de vídeos -->
+      <form id="search-form" class="space-y-3">
+        <label for="search-input" class="block text-xs font-medium text-slate-300 uppercase tracking-wider mb-2">Buscar Vídeos</label>
+        <div class="flex gap-2">
+          <input
+            type="search"
+            id="search-input"
+            name="q"
+            maxlength="200"
+            placeholder="Digite o nome do vídeo ou música"
+            class="flex-1 min-w-0 px-4 py-3 bg-slate-950/80 border border-slate-700 rounded-xl text-slate-100 placeholder-slate-500 text-sm focus:outline-none focus:ring-2 focus:ring-rose-500 focus:border-transparent transition-all"
+          />
+          <button
+            type="submit"
+            id="search-btn"
+            class="shrink-0 flex items-center justify-center gap-2 py-3 px-5 bg-slate-700 hover:bg-slate-600 active:scale-[0.99] text-white font-semibold rounded-xl text-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+          >
+            Buscar
+          </button>
+        </div>
+      </form>
+
+      <!-- Estados da busca -->
+      <div id="search-status" class="hidden mt-4 p-3 rounded-xl border text-sm"></div>
+      <!-- Resultados da busca -->
+      <div id="search-results" class="hidden mt-4 space-y-3"></div>
+
+      <div class="my-6 border-t border-slate-800"></div>
+
       <form id="convert-form" class="space-y-5">
         <div>
           <label for="url" class="block text-xs font-medium text-slate-300 uppercase tracking-wider mb-2">URL do Vídeo</label>
@@ -110,6 +139,11 @@
 
   <script>
     const form = document.getElementById('convert-form');
+    const searchForm = document.getElementById('search-form');
+    const searchInput = document.getElementById('search-input');
+    const searchBtn = document.getElementById('search-btn');
+    const searchStatus = document.getElementById('search-status');
+    const searchResults = document.getElementById('search-results');
     const urlInput = document.getElementById('url');
     const submitBtn = document.getElementById('submit-btn');
     const btnText = document.getElementById('btn-text');
@@ -191,9 +225,159 @@
       document.body.removeChild(downloadLink);
     }
 
-    form.addEventListener('submit', async (e) => {
+    const SEARCH_ERROR_MESSAGE = 'Não foi possível buscar agora. Tente novamente em instantes.';
+    const SEARCH_EMPTY_TERM_MESSAGE = 'Digite um termo para buscar.';
+
+    function showSearchStatus(type, message) {
+      searchStatus.classList.remove(
+        'hidden', 'bg-amber-500/10', 'border-amber-500/30', 'text-amber-300',
+        'bg-slate-800/60', 'border-slate-700', 'text-slate-300',
+        'bg-rose-500/10', 'border-rose-500/30', 'text-rose-300'
+      );
+      if (type === 'loading') {
+        searchStatus.classList.add('bg-amber-500/10', 'border-amber-500/30', 'text-amber-300');
+      } else if (type === 'empty') {
+        searchStatus.classList.add('bg-slate-800/60', 'border-slate-700', 'text-slate-300');
+      } else {
+        searchStatus.classList.add('bg-rose-500/10', 'border-rose-500/30', 'text-rose-300');
+      }
+      searchStatus.textContent = message;
+    }
+
+    function hideSearchStatus() {
+      searchStatus.classList.add('hidden');
+      searchStatus.textContent = '';
+    }
+
+    function formatDuration(seconds) {
+      if (seconds === null || seconds === undefined || Number.isNaN(Number(seconds))) {
+        return 'Duração indisponível';
+      }
+      const total = Math.max(Math.floor(Number(seconds)), 0);
+      const hours = Math.floor(total / 3600);
+      const minutes = Math.floor((total % 3600) / 60);
+      const secs = total % 60;
+      const pad = (n) => String(n).padStart(2, '0');
+      if (hours > 0) {
+        return `${hours}:${pad(minutes)}:${pad(secs)}`;
+      }
+      return `${minutes}:${pad(secs)}`;
+    }
+
+    function formatViews(views) {
+      if (views === null || views === undefined || Number.isNaN(Number(views))) {
+        return null;
+      }
+      const total = Math.max(Math.floor(Number(views)), 0);
+      return `${total.toLocaleString('pt-BR')} visualizações`;
+    }
+
+    function createResultCard(item) {
+      const card = document.createElement('div');
+      card.className = 'flex gap-3 p-3 rounded-xl border border-slate-800 bg-slate-950/60';
+
+      const img = document.createElement('img');
+      img.src = item.thumbnail_url;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.className = 'w-28 h-16 object-cover rounded-lg shrink-0 bg-slate-800';
+      card.appendChild(img);
+
+      const info = document.createElement('div');
+      info.className = 'flex-1 min-w-0 flex flex-col';
+
+      const title = document.createElement('h3');
+      title.className = 'text-sm font-semibold text-slate-100 line-clamp-2';
+      title.textContent = item.titulo || 'Sem título';
+      info.appendChild(title);
+
+      const channel = document.createElement('p');
+      channel.className = 'text-xs text-slate-400 mt-0.5 truncate';
+      channel.textContent = item.canal || 'Canal desconhecido';
+      info.appendChild(channel);
+
+      const meta = document.createElement('p');
+      meta.className = 'text-xs text-slate-500 mt-1';
+      const viewsText = formatViews(item.visualizacoes);
+      meta.textContent = viewsText
+        ? `${formatDuration(item.duracao_segundos)} • ${viewsText}`
+        : formatDuration(item.duracao_segundos);
+      info.appendChild(meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'mt-2';
+      const downloadBtn = document.createElement('button');
+      downloadBtn.type = 'button';
+      downloadBtn.className = 'inline-flex items-center gap-2 text-xs font-semibold px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer';
+      downloadBtn.textContent = 'Baixar';
+      downloadBtn.addEventListener('click', () => {
+        startConversion(item.url);
+      });
+      actions.appendChild(downloadBtn);
+      info.appendChild(actions);
+
+      card.appendChild(info);
+      return card;
+    }
+
+    function renderSearchResults(resultados) {
+      searchResults.innerHTML = '';
+      if (!resultados.length) {
+        searchResults.classList.add('hidden');
+        return;
+      }
+      resultados.slice(0, 10).forEach((item) => {
+        searchResults.appendChild(createResultCard(item));
+      });
+      searchResults.classList.remove('hidden');
+    }
+
+    searchForm.addEventListener('submit', async (e) => {
       e.preventDefault();
-      const url = urlInput.value.trim();
+      const termo = searchInput.value.trim();
+      if (!termo) {
+        renderSearchResults([]);
+        showSearchStatus('error', SEARCH_EMPTY_TERM_MESSAGE);
+        return;
+      }
+
+      searchBtn.disabled = true;
+      renderSearchResults([]);
+      showSearchStatus('loading', 'Buscando vídeos...');
+
+      try {
+        const response = await fetch('/api/search?q=' + encodeURIComponent(termo));
+        let data = null;
+        try {
+          data = await response.json();
+        } catch (parseErr) {
+          data = null;
+        }
+
+        if (!response.ok) {
+          const detail = data && typeof data.detail === 'string' ? data.detail : SEARCH_ERROR_MESSAGE;
+          showSearchStatus('error', detail);
+          return;
+        }
+
+        const resultados = data && Array.isArray(data.resultados) ? data.resultados : [];
+        if (!resultados.length) {
+          renderSearchResults([]);
+          showSearchStatus('empty', 'Nenhum resultado encontrado.');
+          return;
+        }
+
+        hideSearchStatus();
+        renderSearchResults(resultados);
+      } catch (err) {
+        renderSearchResults([]);
+        showSearchStatus('error', SEARCH_ERROR_MESSAGE);
+      } finally {
+        searchBtn.disabled = false;
+      }
+    });
+
+    async function startConversion(url) {
       const selectedFormat = document.querySelector('input[name="format"]:checked').value;
 
       if (!url) return;
@@ -255,6 +439,13 @@
       } finally {
         setLoading(false);
       }
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const url = urlInput.value.trim();
+      if (!url) return;
+      await startConversion(url);
     });
   </script>
 </body>
