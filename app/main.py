@@ -3,7 +3,7 @@ import logging
 import os
 import uuid
 from typing import Dict, Any
-from fastapi import FastAPI, HTTPException, BackgroundTasks, File, UploadFile
+from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -18,9 +18,7 @@ from app.downloader import (
     download_audio,
     cleanup_task_files,
     DownloaderError,
-    salvar_cookies,
     sanitize_log_text,
-    MAX_COOKIES_SIZE,
 )
 
 
@@ -161,18 +159,6 @@ async def get_task_status(task_id: str):
         error_message=error_message,
     )
 
-
-@app.post("/api/cookies")
-async def upload_cookies(file: UploadFile = File(...)):
-    """Recebe o cookies.txt exportado do navegador e valida na hora."""
-    raw = await file.read()
-    if len(raw) > MAX_COOKIES_SIZE:
-        raise HTTPException(status_code=413, detail="Arquivo maior que 100 KB — não parece um cookies.txt.")
-    try:
-        resultado = salvar_cookies(raw.decode("utf-8", errors="replace"))
-    except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    return {"ok": True, **resultado}
 
 def _cleanup_task(task_id: str, temp_dir: str):
     """Executado em segundo plano após o streaming do arquivo."""
