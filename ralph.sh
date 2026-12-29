@@ -27,9 +27,21 @@ if [ ! -x "$RALPH" ]; then
     exit 1
 fi
 
+# Caminho absoluto do projeto (funciona de qualquer diretório)
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# pytest do venv, com caminho completo — o gate 2 do ralph roda o comando em um
+# ambiente onde o .venv pode não estar no PATH.
+PYTEST="$PROJECT_DIR/.venv/bin/pytest"
+if [ ! -x "$PYTEST" ]; then
+    echo "Erro: pytest não encontrado em: $PYTEST" >&2
+    echo "       Rode 'python3 -m venv .venv && .venv/bin/pip install -r requirements.txt'" >&2
+    exit 1
+fi
+
 exec "$RALPH" \
     --engine opencode \
     --model "vercel/deepseek/deepseek-v4.1-flash-1214" \
-    --test-cmd "pytest tests/" \
+    --test-cmd "$PYTEST $PROJECT_DIR/tests/" \
     --dashboard \
     "$@"

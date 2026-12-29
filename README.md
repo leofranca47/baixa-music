@@ -90,7 +90,7 @@ O projeto usa o orquestrador de fases **ralph** para implementação automática
 
 - **Engine:** `opencode`
 - **Modelo:** `vercel/deepseek/deepseek-v4.1-flash-1214`
-- **Testes (gate 2):** `pytest tests/`
+- **Testes (gate 2):** `.venv/bin/pytest tests/` (caminho completo do venv — o gate 2 roda fora do PATH do venv)
 - **Dashboard:** painel ao vivo no terminal (`--dashboard`)
 
 ```bash
