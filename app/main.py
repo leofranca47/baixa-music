@@ -4,7 +4,7 @@ import os
 import uuid
 from typing import Dict, Any
 from fastapi import FastAPI, HTTPException, BackgroundTasks, File, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.schemas import (
@@ -64,20 +64,6 @@ STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 if os.path.isdir(STATIC_DIR):
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
-
-ADS_TXT_LINE = "google.com, pub-2371359565933407, DIRECT, f08c47fec0942fa0"
-
-
-@app.get("/ads.txt", response_class=PlainTextResponse)
-async def get_ads_txt():
-    ads_file = os.path.join(STATIC_DIR, "ads.txt")
-    if os.path.exists(ads_file):
-        with open(ads_file, "r", encoding="utf-8") as f:
-            content = f.read()
-    else:
-        content = ADS_TXT_LINE + "\n"
-    return PlainTextResponse(content=content)
-
 
 @app.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
 async def get_index():
