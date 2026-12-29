@@ -8,9 +8,17 @@
 - Ciclo de vida da tarefa: `pending → processing → completed | failed` (`app/schemas.py:12-16`; `app/main.py:91,105-121`).
 - Formatos de áudio: `mp3` (default), `m4a`, `wav` (`app/schemas.py:6-9,21`).
 - Busca por termo: máximo 10 resultados, termo máximo 200 caracteres, timeout 30s (`app/downloader.py:14,16,342`).
-- Autenticação YouTube por cookies de sessão logada via env (sem fluxo de upload HTTP — rota `POST /api/cookies` removida); PO-token via provider externo.
+- Produção padrão PROXY-ONLY (proxy + PO token, sem cookies): conteúdo geral baixa sem cookies; cookies = último recurso opcional DE SERVIDOR para música de gravadora DRM; player clients via env `BAIXA_PLAYER_CLIENTS` (`app/downloader.py:96-105`).
 - Watchdog de cookies: download de teste 4x/dia via cron na VPS, reusando `download_audio` do app; falha classifica stderr em 4 categorias e notifica via Telegram (`scripts/cookie_watchdog.py`).
 - Segredo de log: caminhos e valores de cookies nunca aparecem em log; token/chat_id do Telegram também não (`_sanitizar_segredos`).
+
+### Produção padrão PROXY-ONLY (sem cookies no fluxo padrão)
+- Fluxo padrão baixa conteúdo geral SEM cookies: proxy residencial (`BAIXA_PROXY_URL` → `--proxy`) + PO token (`fetch_pot=always` incondicional, provider bgutil docker em 127.0.0.1:4416) (`app/downloader.py:96-113`).
+- Player clients selecionáveis via env `BAIXA_PLAYER_CLIENTS` (opt-in, default `'tv,android,web'`) — única mudança de código da feature (+15/-4) (`app/downloader.py:96-105`).
+- Cookies = último recurso opcional DE SERVIDOR apenas para música de gravadora bloqueada por DRM (yt-dlp #12563 — falha parcial esperada e documentada); nunca enviados pela tela (`app/static/index.html:134-147`).
+- Cookies expirados → apenas warning no log; o download segue anônimo (sem derrubar o fluxo).
+- UI `#cookies-info` (`index.html:134-147`, UI-01): texto informativo apenas — download funciona sem cookies no fluxo padrão; aviso âmbar: conta Google separada, nunca a principal. Enforcado por `test_get_root_has_cookies_info_text_and_no_cookie_input_or_upload` (`tests/test_api.py:71`).
+- Watchdog reconfigurado via env (não código) p/ 100% proxy-only: `BAIXA_WATCHDOG_TEST_URL` aponta p/ conteúdo geral (ex. `dQw4w9WgXcQ`); `watchdog.env` define `BAIXA_COOKIES_FILE` em caminho dedicado inexistente (`/opt/projects/baixa-music/watchdog-cookies.disabled`) → flag `--cookies` nunca entra (`docs/cookies-watchdog.md`).
 
 ### Tarefa só pode ser baixada uma vez
 `GET /api/download/{task_id}` agenda `_cleanup_task` via `BackgroundTasks` — remove a task do `active_downloads` e apaga o `temp_dir` após o stream (`app/main.py:212-215,235`). Segunda chamada, task inexistente ou status não-`completed` → 404 "Arquivo não encontrado ou já expirado." (`app/main.py:219-229`); arquivo físico sumido → 404 "Arquivo físico não encontrado em disco." (`app/main.py:230-232`).
@@ -19,7 +27,7 @@
 `FRIENDLY_ERROR_MESSAGE = "Não foi possível baixar este vídeo agora. Tente outro link."` (`app/main.py:56`) é a única `error_message` persistida e retornada em `failed` (`app/main.py:105-106,201-202`). Stderr técnico vai só ao log via `DownloaderError.stderr` sanitizado (`app/downloader.py:41-46`; `app/main.py:99-104`).
 
 ### Busca: validação de termo e erros fixos
-`GET /api/search` (`app/main.py:154-183`; `app/downloader.py:262-342`):
+`GET /api/search` (`app/main.py:154-183`; `app/downloader.py:269-349`):
 | Condição | Resultado |
 |---|---|
 | Termo vazio/whitespace | 422 `SEARCH_EMPTY_TERM_MESSAGE` "Digite um termo para buscar." (`app/main.py:158-159`) |
@@ -34,7 +42,7 @@ Estender: novo caso de erro = nova constante pt-BR em `app/main.py:56-63` + bran
 `_normalizar_resultado_busca` (`app/downloader.py:231-259`): `video_id` obrigatório (sem ele, descarta); `url` = `watch?v={video_id}`; defaults pt-BR `'Sem título'`/`'Canal desconhecido'`; duração aceita int ou string `'3:45'` → segundos (`_normalizar_duracao`, `downloader.py:176-198`); visualizações normalizadas ou `None` (`downloader.py:201-211`); thumbnail com fallback `https://i.ytimg.com/vi/{video_id}/hqdefault.jpg` (`downloader.py:214-228`).
 
 ### Watchdog: classificação de falha de cookies (4 categorias, prioridade determinística)
-`classificar_erro` (`scripts/cookie_watchdog.py:168-190`) — função pura, case-insensitive, primeiro match vence:
+`classificar_erro` (`scripts/cookie_watchdog.py:168-190`) — função pura, case-insensitive, primeiro match vence (INALTERADA na feature proxy-only):
 
 | Prioridade | Categoria | Padrões no stderr |
 |---|---|---|
@@ -43,7 +51,7 @@ Estender: novo caso de erro = nova constante pt-BR em `app/main.py:56-63` + bran
 | 3 | `bot-check` | 'Sign in to confirm' |
 | 4 | `outro erro` | nenhum dos anteriores |
 
-Estender: nova categoria = nova constante + novo branch `if` na ordem de prioridade + entradas em `DIAGNOSTICOS_POR_CATEGORIA`/`PASSOS_POR_CATEGORIA` (playbooks por categoria, `scripts/cookie_watchdog.py:46-100`). Enforcado por 10 testes de classificação com sobreposições (`tests/test_cookie_watchdog.py`).
+Estender: nova categoria = nova constante + novo branch `if` na ordem de prioridade + entradas em `DIAGNOSTICOS_POR_CATEGORIA`/`PASSOS_POR_CATEGORIA` (playbooks por categoria, `scripts/cookie_watchdog.py:46-100`). Enforcado por testes de classificação puramente unitários com sobreposições (`tests/test_cookie_watchdog.py`).
 
 ### Watchdog: sucesso é silencioso; falha notifica com playbook
 - Sucesso do download de teste → `cleanup_task_files(temp_dir)` + nenhuma notificação + exit 0 (`scripts/cookie_watchdog.py:262-264`).
@@ -51,8 +59,8 @@ Estender: nova categoria = nova constante + novo branch `if` na ordem de priorid
 - `--enviar-teste` envia `MENSAGEM_TESTE` fixa e encerra; exit 1 se o envio falhar (`scripts/cookie_watchdog.py:225-229`).
 - Falha de envio ao Telegram é sanitizada no log e vira exit 1 — nunca derruba a classificação (`scripts/cookie_watchdog.py:155-159,251-255`).
 
-### Cookies via env, sem fluxo de upload
-Rota `POST /api/cookies` REMOVIDA — travada por `test_upload_cookies_route_removed_returns_404` (`tests/test_api.py:671`). Cookies chegam só por ambiente: `BAIXA_COOKIES_FILE` com precedência; sem ela, `YTDLP_COOKIES_FILE` (default `/opt/projects/baixa-music/cookies.txt`) (`app/downloader.py:103-108`). A flag `--cookies` só entra no comando se o arquivo existe. `_cookies_tem_login` (checa `SID`/`LOGIN_INFO`/`SAPISID`, `app/downloader.py:22-31`) é usada apenas para anexar hints ao stderr de bot-check — não existe gravação, backup `.valido` nem restauração.
+### Cookies via env, sem fluxo de upload (último recurso de servidor)
+Rota `POST /api/cookies` REMOVIDA — travada por `test_upload_cookies_route_removed_returns_404` (`tests/test_api.py:707`). Cookies chegam só por ambiente: `BAIXA_COOKIES_FILE` com precedência; sem ela, `YTDLP_COOKIES_FILE` (default `/opt/projects/baixa-music/cookies.txt`) (`app/downloader.py:103-108`). A flag `--cookies` só entra no comando se o arquivo existe — arquivo inexistente (ex. `watchdog-cookies.disabled`) = download 100% anônimo/proxy-only. `_cookies_tem_login` (checa `SID`/`LOGIN_INFO`/`SAPISID`, `app/downloader.py:22-31`) é usada apenas para anexar hints ao stderr de bot-check — não existe gravação, backup `.valido` nem restauração.
 
 ### Flags condicionais do comando yt-dlp (download)
 | Condição | Flag |
@@ -60,12 +68,13 @@ Rota `POST /api/cookies` REMOVIDA — travada por `test_upload_cookies_route_rem
 | `BAIXA_COOKIES_FILE` existe | `--cookies <esse arquivo>` (precedência) |
 | Senão, `YTDLP_COOKIES_FILE` existe | `--cookies <esse arquivo>` |
 | `BAIXA_PROXY_URL` setado | `--proxy <url>` |
-| Sempre | `--no-playlist --extract-audio --audio-format <fmt> --audio-quality 0 --extractor-args "youtube:player_client=tv,android,web;fetch_pot=always" --js-runtimes node --retries 3 --fragment-retries 3` (`app/downloader.py:79-98`) |
+| Sempre | `--no-playlist --extract-audio --audio-format <fmt> --audio-quality 0 --js-runtimes node --retries 3 --fragment-retries 3 -o <temp_dir>/%(title)s.%(ext)s` (`app/downloader.py:79-94`) |
+| Sempre (via env) | `--extractor-args "youtube:player_client={BAIXA_PLAYER_CLIENTS:-tv,android,web};fetch_pot=always"` — player clients via env, `fetch_pot=always` incondicional (`app/downloader.py:96-105`) |
 
-Estender: adicionar condicional nova em `download_audio` seguindo o padrão env-check + `cmd += [flag]`.
+Estender: adicionar condicional nova em `download_audio` seguindo o padrão env-check + `cmd += [flag]`; default novo = env com fallback literal (padrão `BAIXA_PLAYER_CLIENTS`).
 
 ### Hints de bot-check anexados ao stderr
-stderr contendo "Sign in to confirm" → anexa aviso contextual: sem cookies.txt → instrui configurar `BAIXA_COOKIES_FILE`; cookies sem login (`_cookies_tem_login` falso) → instrui usar cookies logado (`app/downloader.py:128-141`). Texto completo vai ao log, não à resposta.
+stderr contendo "Sign in to confirm" → anexa aviso contextual: sem cookies.txt → instrui configurar `BAIXA_COOKIES_FILE`; cookies sem login (`_cookies_tem_login` falso) → instrui usar cookies logado (`app/downloader.py:135-148`). Texto completo vai ao log, não à resposta.
 
 ### Localização do arquivo gerado
 Arquivo procurado por extensão do formato (`f.lower().endswith(f".{fmt}")`); fallback: primeiro arquivo do temp_dir; nenhum arquivo → `DownloaderError` ("Nenhum arquivo de áudio foi gerado") + cleanup (`app/downloader.py:145-159`). Title = nome do arquivo sem extensão (`app/downloader.py:162`).

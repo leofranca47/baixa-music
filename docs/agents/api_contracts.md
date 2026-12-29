@@ -14,7 +14,7 @@
 | GET | `/api/status/{task_id}` | nenhuma | 200 JSON | 404 "Tarefa não encontrada." |
 | GET | `/api/download/{task_id}` | nenhuma | 200 FileResponse attachment | 404 "Arquivo não encontrado ou já expirado." / "Arquivo físico não encontrado em disco." |
 
-Rotas REMOVIDAS: `POST /api/cookies` (retorna 404 — travado por `test_upload_cookies_route_removed_returns_404`, `tests/test_api.py:671`) e `GET /ads.txt`. Fonte: `app/main.py:77-242`. Mount adicional: `/static` → `StaticFiles(directory=app/static)` (`app/main.py:74-75`).
+Rotas REMOVIDAS: `POST /api/cookies` (retorna 404 — travado por `test_upload_cookies_route_removed_returns_404`, `tests/test_api.py:707`) e `GET /ads.txt`. Fonte: `app/main.py:77-242`. Mount adicional: `/static` → `StaticFiles(directory=app/static)`.
 
 O watchdog de cookies NÃO é endpoint HTTP — é CLI/cron (`scripts/cookie_watchdog.py --url|--enviar-teste`; cron `scripts/baixa-cookie-watchdog.cron:6`). Contrato de saída: exit codes 0 (sucesso, silencioso) / 1 (falha) / 2 (`BAIXA_WATCHDOG_TEST_URL` ausente); efeito colateral em falha = mensagem Telegram (não JSON, texto plano via `api.telegram.org/bot<token>/sendMessage`).
 
@@ -51,7 +51,7 @@ O watchdog de cookies NÃO é endpoint HTTP — é CLI/cron (`scripts/cookie_wat
 }
 ```
 
-(Payload derivado de `test_search_response_schema`, `tests/test_api.py:238-259`.)
+(Payload derivado de `test_search_response_schema`, `tests/test_api.py`.)
 
 ### GET /api/status/{task_id}
 - Response 200 (`TaskStatusResponse` com `response_model_exclude_none`, `app/main.py:186-209`; invariante em `app/schemas.py:47-53`): `download_url` só quando `completed`; `error_message` só quando `failed`.
@@ -71,7 +71,9 @@ O watchdog de cookies NÃO é endpoint HTTP — é CLI/cron (`scripts/cookie_wat
 - 404 também quando arquivo físico sumiu do disco ("Arquivo físico não encontrado em disco.", `app/main.py:230-232`).
 
 ### Frontend contract (SPA)
-`app/static/index.html`: `POST /api/convert` → polling `GET status_url` a cada 1500ms (`STATUS_POLL_INTERVAL_MS`, `index.html:214`) → em `completed` dispara download automático de `download_url`; busca por termo via `fetch('/api/search?q=' + encodeURIComponent(termo))` (`index.html:349`).
+`app/static/index.html`: `POST /api/convert` → polling `GET status_url` a cada 1500ms (`STATUS_POLL_INTERVAL_MS`, `index.html:214`) → em `completed` dispara download automático de `download_url`; busca por termo via `fetch('/api/search?q=' + encodeURIComponent(termo))` (`index.html:349`); scroll suave ao card de status em `startConversion()` (`index.html:387`).
+
+Bloco `#cookies-info` (`index.html:134-147`, UI-01): texto informativo apenas, SEM formulário e SEM rota de upload — o download funciona sem cookies no fluxo padrão; cookies podem ser configurados como último recurso opcional de servidor (música de gravadora DRM); aviso âmbar: conta Google separada, nunca a principal. Enforcado por `test_get_root_has_cookies_info_text_and_no_cookie_input_or_upload` (`tests/test_api.py:71`).
 
 ## Related documents
 

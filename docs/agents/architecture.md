@@ -13,46 +13,49 @@ baixa-youtube/
 ├── app/                     # único pacote backend (FastAPI)
 │   ├── main.py              # app ASGI, rotas HTTP (/, /api/convert, /api/search, /api/status, /api/download),
 │   │                        #   task store em memória, workers background, logging com task_id
-│   ├── downloader.py        # comando yt-dlp (download + busca), subprocesso asyncio, cookies via env,
+│   ├── downloader.py        # command builder yt-dlp (download + busca) — player clients via env
+│   │                        #   BAIXA_PLAYER_CLIENTS (default 'tv,android,web', :96-105), fetch_pot=always
+│   │                        #   incondicional, --cookies/--proxy condicionais; subprocesso asyncio,
 │   │                        #   sanitização de log, timeout de busca, cleanup
 │   ├── schemas.py           # modelos Pydantic (ConvertRequest/SearchResult/TaskStatusResponse, enums)
 │   └── static/
 │       └── index.html       # SPA única (Tailwind CDN + JS vanilla, polling 1500ms, busca por termo,
-│                            #   scroll suave ao card de status ao iniciar conversão index.html:387)
-├── scripts/                 # NEW: infra watchdog de cookies (fora do app FastAPI)
+│                            #   bloco #cookies-info texto-only :134-147, scroll suave :387)
+├── scripts/                 # infra watchdog de cookies (fora do app FastAPI)
 │   ├── cookie_watchdog.py   # CLI 268 linhas: download de teste via download_audio reusado do app,
 │   │                        #   classificação de stderr em 4 categorias, notificação Telegram, exit 0/1/2
 │   └── baixa-cookie-watchdog.cron  # cron 4x/dia (*/6h) p/ VPS: flock + watchdog.env + log
-├── tests/                   # pytest (71 testes: 31 test_api.py + 20 test_downloader.py
-│                            #   + 20 test_cookie_watchdog.py)
+├── tests/                   # pytest (77 testes: 32 test_api.py + 22 test_downloader.py
+│                            #   + 23 test_cookie_watchdog.py — 20 defs + 1 parametrizada ×3)
 ├── docs/agents/             # 8 docs gerados
-├── docs/cookies-watchdog.md # NEW: setup operacional do watchdog (bot/env/cron/VPS, 207 linhas)
+├── docs/cookies-watchdog.md # setup operacional do watchdog (251 linhas, reescrito p/ proxy-only)
 ├── pytest.ini               # pythonpath=., asyncio_mode=auto
 ├── requirements.txt         # manifest único runtime+testes, floors de versão
 ├── ralph.sh                 # wrapper do orquestrador ralph (gate 2 = pytest)
-└── README.md                # documentação principal (pt-BR; parcialmente stale — cita /api/cookies removido)
+└── README.md                # documentação principal (pt-BR, reescrita +106 linhas — proxy-only padrão)
 ```
 
 ### Layer responsibilities
 | Layer | Owns | Does NOT own |
 |---|---|---|
 | `app/main.py` | Rotas HTTP, ciclo de vida da tarefa, task store `active_downloads`, mensagens pt-BR fixas, logging formatado, cleanup pós-download | Montagem do comando yt-dlp, validação de cookies |
-| `app/downloader.py` | Comando yt-dlp (args explícitos, `shell=False`) para download e busca, subprocesso asyncio com timeout/kill, resolução de cookies via env, `sanitize_log_text`, normalização de resultados, cleanup de temp_dir | Rotas HTTP, schemas de resposta |
+| `app/downloader.py` | Command builder yt-dlp (args explícitos, `shell=False`) p/ download e busca, player clients via `BAIXA_PLAYER_CLIENTS`, subprocesso asyncio com timeout/kill, resolução de cookies via env, `sanitize_log_text`, normalização de resultados, cleanup de temp_dir | Rotas HTTP, schemas de resposta |
 | `app/schemas.py` | Enums `AudioFormat`/`TaskStatus`, validação de payload (`ConvertRequest`), invariantes de status (`TaskStatusResponse`), `SearchResult`/`SearchResponse` (max 10), `ConvertResponse` legado obsoleto | Execução de download, orquestração |
-| `app/static/` | SPA index.html (polling 1500ms, busca, colar URL, scroll suave ao card de status em `startConversion` — ambos os pontos de entrada convergem: botão de busca `index.html:314` e submit do form `index.html:443-449`) | Lógica de negócio |
+| `app/static/` | SPA index.html (polling 1500ms, busca, colar URL, scroll suave ao card de status em `startConversion` `index.html:387`; bloco `#cookies-info` `index.html:134-147` — texto informativo apenas, sem formulário nem upload) | Lógica de negócio |
 | `scripts/` | Watchdog de cookies: CLI `cookie_watchdog.py` (reusa `download_audio`/`cleanup_task_files`/`sanitize_log_text` de `app.downloader`), classificação de erro, notificação Telegram | Rotas HTTP — watchdog é infra cron/CLI, NÃO endpoint (`scripts/cookie_watchdog.py`) |
-| `tests/` | Cobertura de rotas, schemas, subprocesso, busca, logging seguro, 404 da rota de cookies removida; classificação/silêncio/exit codes/segredos do watchdog (20 testes) | — |
+| `tests/` | Cobertura de rotas, schemas, subprocesso, busca, logging seguro, 404 da rota de cookies removida, bloco `#cookies-info` sem input/upload (`tests/test_api.py:71`), env `BAIXA_PLAYER_CLIENTS` (`tests/test_downloader.py:333,368`); classificação/silêncio/exit codes/segredos do watchdog (23 testes) | — |
 
 ### External integration points
 | System | Client/config | Notes |
 |---|---|---|
 | yt-dlp | `asyncio.create_subprocess_exec` — download `app/downloader.py:118-122`, busca `app/downloader.py:285-289` | `sys.executable -m yt_dlp`, stderr capturado |
-| PO-token provider | plugin `bgutil-ytdlp-pot-provider` + `--extractor-args ...fetch_pot=always` (`app/downloader.py:87-90`) | Docker em 127.0.0.1:4416 |
-| ffmpeg / Node.js | flags `--extract-audio`, `--js-runtimes node` (`app/downloader.py:84,93`) | Dependências de sistema, fora do requirements |
-| Proxy | env `BAIXA_PROXY_URL` → flag `--proxy` (`app/downloader.py:111-113`) | Opcional, ausente por padrão |
-| Cookies | env `BAIXA_COOKIES_FILE` (precedência) ou `YTDLP_COOKIES_FILE` (`app/downloader.py:103-108`) | Flag `--cookies` só entra se o arquivo existe; SEM fluxo de upload HTTP (rota removida) |
-| Telegram Bot API | `httpx.post` timeout 10s → `api.telegram.org/bot<token>/sendMessage` (`scripts/cookie_watchdog.py:39,143-155`) | Só no watchdog; token/chat via env; logger httpx/httpcore em WARNING p/ não vazar token na URL (fix 7cfe58f) |
-| Cron VPS | `scripts/baixa-cookie-watchdog.cron:6` — 4x/dia (`0 */6`), `flock -n`, `watchdog.env` (0600, gitignored) | Deploy em `/opt/projects/baixa-music`; log em `/var/log/baixa-cookie-watchdog.log` |
+| PO-token provider | plugin `bgutil-ytdlp-pot-provider` + `--extractor-args "youtube:player_client={BAIXA_PLAYER_CLIENTS:-tv,android,web};fetch_pot=always"` (`app/downloader.py:96-105`) | Docker em 127.0.0.1:4416; `fetch_pot=always` SEMPRE; player clients selecionáveis via env |
+| ffmpeg / Node.js | flags `--extract-audio`, `--js-runtimes node` (`app/downloader.py:84,89`) | Dependências de sistema, fora do requirements |
+| Proxy DataImpulse | env `BAIXA_PROXY_URL` → flag `--proxy` (`app/downloader.py:111-113`) | Produção — proxy residencial; sessão+p país embutidos no login da URL |
+| Cookies | env `BAIXA_COOKIES_FILE` (precedência) ou `YTDLP_COOKIES_FILE` (`app/downloader.py:103-108`) | Último recurso de servidor p/ música de gravadora DRM; flag `--cookies` só entra se o arquivo existe; SEM fluxo de upload HTTP (rota removida) |
+| Telegram Bot API | `httpx.post` timeout 10s → `api.telegram.org/bot<token>/sendMessage` (`scripts/cookie_watchdog.py:39,143-155`) | Só no watchdog; token/chat via env; logger httpx/httpcore em WARNING p/ não vazar token na URL |
+| Cron VPS watchdog | `scripts/baixa-cookie-watchdog.cron:6` — 4x/dia (`0 */6`), `flock -n`, `watchdog.env` (0600, gitignored) | Deploy em `/opt/projects/baixa-music`; reconfigurado via env p/ 100% proxy-only: `BAIXA_WATCHDOG_TEST_URL` → conteúdo geral, `BAIXA_COOKIES_FILE` → `/opt/projects/baixa-music/watchdog-cookies.disabled` (inexistente) |
+| Cron VPS yt-dlp update | `/etc/cron.d/baixa-ytdlp-update` semanal domingo 04:00 → `/usr/local/bin/baixa-update-ytdlp` | `flock`, log `/var/log/baixa-ytdlp-update.log`, rollback `pip install yt-dlp==<versão>` (`README.md:154-175`) |
 
 ### Macro flow: conversão assíncrona
 ```
@@ -69,6 +72,7 @@ _run_download_task (main.py:86)
   ▼
 download_audio (downloader.py:73)
   │ yt-dlp subprocesso → temp_dir baixa_yt_{task_id}_*
+  │ player_client = env BAIXA_PLAYER_CLIENTS || 'tv,android,web' (:96-105)
   │ ok  → file_path, status=completed
   │ erro→ DownloaderError(stderr) → log sanitizado
   ▼        status=failed + FRIENDLY_ERROR_MESSAGE
@@ -91,7 +95,7 @@ search_videos_route (main.py:154)
   │ termo vazio/whitespace → 422 pt-BR
   │ len > 200 → 422 pt-BR
   ▼
-search_videos (downloader.py:262)
+search_videos (downloader.py:269)
   │ yt-dlp --flat-playlist 'ytsearch10:{termo}' (termo = 1 arg)
   │ asyncio.wait_for timeout 30s + process.kill() (downloader.py:294-306)
   │ parse JSON/linha → normaliza → trunca a 10

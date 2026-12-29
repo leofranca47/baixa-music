@@ -5,38 +5,44 @@
 ## AS IS — Current state
 
 ### 1. Subprocesso com args explícitos, nunca shell string
-Comando yt-dlp montado como lista e executado com `asyncio.create_subprocess_exec` (sem shell) — download em `app/downloader.py:79-98,118-122`, busca em `app/downloader.py:274-289`. URL e termo (`ytsearch10:{termo}`) entram como UM argumento posicional cada (`app/downloader.py:115,281`). Racional: injeção de shell impossível.
+Comando yt-dlp montado como lista e executado com `asyncio.create_subprocess_exec` (sem shell) — download em `app/downloader.py:79-122`, busca em `app/downloader.py:274-289`. URL e termo (`ytsearch10:{termo}`) entram como UM argumento posicional cada. Racional: injeção de shell impossível.
 
-### 2. Stderr técnico nunca vaza na resposta HTTP
+### 2. Defaults de comando selecionáveis via env, lidos a cada execução
+Player clients do yt-dlp vêm de `os.environ.get("BAIXA_PLAYER_CLIENTS") or "tv,android,web"` — única mudança de código da feature proxy-only (+15/-4) (`app/downloader.py:96-105`); cookies e proxy seguem o mesmo padrão env-check + `cmd += [flag]` (`app/downloader.py:103-120`). Env é lido a cada conversão — trocar config não exige restart. Enforcado por `test_download_audio_uses_baixa_player_clients_env` e `test_download_audio_default_player_clients_without_env` (`tests/test_downloader.py:333,368`).
+
+### 3. Stderr técnico nunca vaza na resposta HTTP
 Falha de download → cliente recebe sempre `FRIENDLY_ERROR_MESSAGE` fixo (`app/main.py:56,106,114`); stderr completo do yt-dlp vai só ao log, sanitizado por `sanitize_log_text` (`app/main.py:101-104`; `app/downloader.py:49-71`). Na busca, mesma regra: 502/504 com mensagem fixa pt-BR, stderr só no log (`app/main.py:165-179`). Enforcado por testes de logging seguro em `tests/test_api.py` (ex.: `test_search_yt_dlp_failure_returns_friendly_502_and_logs_sanitized_stderr`, `test_search_timeout_returns_friendly_504`).
 
-### 3. Invariantes de schema no Pydantic, não na rota
+### 4. Invariantes de schema no Pydantic, não na rota
 `TaskStatusResponse` usa `@model_validator(mode="after")` para garantir `download_url` só em `completed` e `error_message` só em `failed` (`app/schemas.py:47-53`); `ConvertRequest` valida esquema http(s) via `@field_validator` (`app/schemas.py:23-31`); `SearchResponse` limita `resultados` a `max_length=10` (`app/schemas.py:69`). Rotas apenas delegam.
 
-### 4. Referência forte em tasks de background
+### 5. Referência forte em tasks de background
 `asyncio.create_task` seguido de add no set `_background_tasks` + `add_done_callback(discard)` para evitar GC prematuro (`app/main.py:139-141,54`). Racional: task sem referência pode ser coletada antes de terminar.
 
-### 5. Timeout explícito em subprocesso de busca
+### 6. Timeout explícito em subprocesso de busca
 `search_videos` envolve `process.communicate()` em `asyncio.wait_for(timeout=30)`; em `TimeoutError`, `process.kill()` + `await process.wait()` antes de propagar `DownloaderError` (`app/downloader.py:294-306`, `SEARCH_TIMEOUT_S=30` em `downloader.py:14`). Racional: subprocesso órfão não sobrevive ao timeout.
 
-### 6. Mensagens pt-BR fixas centralizadas
+### 7. Mensagens pt-BR fixas centralizadas
 Todas as mensagens de erro HTTP são constantes pt-BR no topo do módulo: `FRIENDLY_ERROR_MESSAGE`, `SEARCH_EMPTY_TERM_MESSAGE`, `SEARCH_TERM_TOO_LONG_MESSAGE`, `SEARCH_ERROR_MESSAGE`, `SEARCH_TIMEOUT_MESSAGE` (`app/main.py:56-63`); limites espelham `MAX_SEARCH_TERM_LENGTH=200` (`app/downloader.py:16`).
 
-### 7. Logging com task_id contextual
+### 8. Logging com task_id contextual
 `_TaskIdFormatter` injeta `task_id` (default `-`) em cada linha de log; workers usam `logging.LoggerAdapter(logger, {"task_id": ...})` (`app/main.py:29-46,92`). Enforcado por testes com `caplog`.
 
-### 8. Segredos nunca logados nem notificados (watchdog)
-Watchdog reusa `sanitize_log_text` (caminhos/valores de cookies → `[cookies]`/`[cookie]`) e adiciona `_sanitizar_segredos` — `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` → `[segredo]` — antes de log e mensagem Telegram (`scripts/cookie_watchdog.py:84-91,157,243,258`). Loggers `httpx`/`httpcore` forçados a WARNING porque httpx loga a URL completa (que contém o token em `/bot<token>/sendMessage`) em INFO (`scripts/cookie_watchdog.py:218-221`; fix 7cfe58f). Enforcado por `tests/test_cookie_watchdog.py` (20 testes: token nunca logado, valores de cookies não vazam, falha de envio sanitizada).
+### 9. Segredos nunca logados nem notificados (watchdog)
+Watchdog reusa `sanitize_log_text` (caminhos/valores de cookies → `[cookies]`/`[cookie]`) e adiciona `_sanitizar_segredos` — `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` → `[segredo]` — antes de log e mensagem Telegram (`scripts/cookie_watchdog.py:84-91,157,243,258`). Loggers `httpx`/`httpcore` forçados a WARNING porque httpx loga a URL completa (que contém o token em `/bot<token>/sendMessage`) em INFO (`scripts/cookie_watchdog.py:218-221`; fix 7cfe58f). Enforcado por `tests/test_cookie_watchdog.py` (23 testes: token nunca logado, valores de cookies não vazam, falha de envio sanitizada).
 
-### 9. Classificação de erro determinística e pura
-`classificar_erro` é função pura (sem I/O) que retorna exatamente 1 de 4 categorias por prioridade fixa — 1 `cookie invalidado` ('no longer valid'/'rotated') > 2 `DRM experiment` ('drm protected'/'format is not available') > 3 `bot-check` ('Sign in to confirm') > 4 `outro erro`; case-insensitive, primeiro match vence (`scripts/cookie_watchdog.py:168-190`). Enforcado por 10 testes de classificação com casos de sobreposição de categorias validando prioridade (`tests/test_cookie_watchdog.py`).
+### 10. Classificação de erro determinística e pura
+`classificar_erro` é função pura (sem I/O) que retorna exatamente 1 de 4 categorias por prioridade fixa — 1 `cookie invalidado` ('no longer valid'/'rotated') > 2 `DRM experiment` ('drm protected'/'format is not available') > 3 `bot-check` ('Sign in to confirm') > 4 `outro erro`; case-insensitive, primeiro match vence (`scripts/cookie_watchdog.py:168-190`; INALTERADO na feature proxy-only). Enforcado por testes de classificação puramente unitários com casos de sobreposição de categorias validando prioridade (`tests/test_cookie_watchdog.py`).
 
-### 10. Exit codes como contrato de CLI
+### 11. Exit codes como contrato de CLI
 Watchdog retorna int: 0 sucesso (silencioso) ou envio de teste ok, 1 falha (download ou notificação), 2 `BAIXA_WATCHDOG_TEST_URL` ausente (`scripts/cookie_watchdog.py:193-264`). Enforcado por testes de exit code (`tests/test_cookie_watchdog.py`).
+
+### 12. UI informativa sem formulário para config de servidor
+Bloco `#cookies-info` (`app/static/index.html:134-147`, UI-01) é texto informativo apenas — sem input e sem rota de upload; download funciona sem cookies no fluxo padrão; aviso âmbar: conta Google separada, nunca a principal. Enforcado por `test_get_root_has_cookies_info_text_and_no_cookie_input_or_upload` (`tests/test_api.py:71`).
 
 ### Enforcement
 - Sem linter/formatter configurado no repo (nenhum `ruff`/`flake8`/`pre-commit` no manifest).
-- Gate de qualidade existente: `ralph.sh` — gate 2 roda `.venv/bin/pytest <abs>/tests/` (71 testes).
+- Gate de qualidade existente: `ralph.sh` — gate 2 roda `.venv/bin/pytest <abs>/tests/` (77 testes).
 - Convenções verificadas em `app/main.py`, `app/downloader.py`, `app/schemas.py`, `scripts/cookie_watchdog.py`.
 
 ## Related documents

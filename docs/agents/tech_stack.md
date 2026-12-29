@@ -6,7 +6,7 @@
 
 ### Runtime and language
 - **Language**: Python 3.10+
-- **Framework**: FastAPI >=0.115.0 (`app/main.py:48` — `FastAPI(title="Baixa YouTube", version="1.0.0")`)
+- **Framework**: FastAPI >=0.115.0 (`app/main.py` — `FastAPI(title="Baixa YouTube", version="1.0.0")`)
 - **Runtime**: CPython em venv `.venv/`, servido por uvicorn >=0.30.0 (ASGI, obrigatoriamente 1 worker — task store em memória, `app/main.py:51`)
 - **Package manager**: pip + `requirements.txt` (manifest único, runtime e testes juntos, sem lockfile)
 
@@ -16,7 +16,7 @@
 | Runner | pytest >=8.0.0 + pytest-asyncio >=0.23.0 (`pytest.ini`: `asyncio_mode=auto`, `pythonpath=.`, `asyncio_default_fixture_loop_scope=function`) |
 | HTTP client | httpx >=0.27.0 `AsyncClient` + `ASGITransport(app=app)` in-processo (`tests/test_api.py`) |
 | Mocking | `unittest.mock` (patch/AsyncMock), `monkeypatch`, `caplog`, `tmp_path` |
-| Count | 71 (31 `test_api.py` + 20 `test_downloader.py` + 20 `test_cookie_watchdog.py`) |
+| Count | 77 (32 `test_api.py` + 22 `test_downloader.py` + 23 `test_cookie_watchdog.py` — 20 defs + 1 parametrizada ×3) |
 | Coverage tool | nenhum configurado |
 
 ### Commands
@@ -24,30 +24,33 @@
 |---|---|
 | venv | `python3 -m venv .venv`; `source .venv/bin/activate` |
 | install | `pip install -r requirements.txt` |
-| run dev | `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000` |
+| run dev | `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000` (`README.md:228`) |
 | test | `pytest` (ralph gate 2: `.venv/bin/pytest <abs>/tests/`) |
-| watchdog manual | `.venv/bin/python scripts/cookie_watchdog.py [--url <url>] \| [--enviar-teste]` — exit 0 sucesso/silencioso, 1 falha, 2 `BAIXA_WATCHDOG_TEST_URL` ausente (`scripts/cookie_watchdog.py:193-264`) |
+| watchdog manual | `cd /opt/projects/baixa-music && set -a && . ./watchdog.env && set +a && .venv/bin/python scripts/cookie_watchdog.py [--url <url>] \| [--enviar-teste]` — `--enviar-teste` valida o canal Telegram; exit 0 sucesso/silencioso, 1 falha, 2 `BAIXA_WATCHDOG_TEST_URL` ausente (`scripts/cookie_watchdog.py:193-264`; `docs/cookies-watchdog.md` §4.5) |
 | watchdog cron | `0 */6 * * *` 4x/dia — flock + `watchdog.env` + log (`scripts/baixa-cookie-watchdog.cron:6`) |
+| yt-dlp update cron | semanal domingo 04:00 `/etc/cron.d/baixa-ytdlp-update` → `/usr/local/bin/baixa-update-ytdlp` — `flock`, log `/var/log/baixa-ytdlp-update.log`, rollback `pip install yt-dlp==<versão>` (`README.md:154-175`; infra VPS) |
 | build / lint | não existem |
 
 ### External integrations
 | System | Client wiring |
 |---|---|
 | yt-dlp | `requirements.txt` (`yt-dlp>=2026.10.26`); executado via `sys.executable -m yt_dlp` em `asyncio.create_subprocess_exec` — download (`app/downloader.py:118-122`) e busca com timeout 30s + kill (`app/downloader.py:285-306`) |
-| PO-token provider | `bgutil-ytdlp-pot-provider>=2.0.2` + `--extractor-args "youtube:player_client=tv,android,web;fetch_pot=always"` (`app/downloader.py:87-90`) |
+| PO-token provider | `bgutil-ytdlp-pot-provider>=2.0.2` + `--extractor-args "youtube:player_client={player_clients};fetch_pot=always"` — `player_clients` = env `BAIXA_PLAYER_CLIENTS` ou default `'tv,android,web'`, `fetch_pot=always` incondicional (`app/downloader.py:96-105`) |
+| Proxy DataImpulse | env `BAIXA_PROXY_URL` → flag `--proxy` (`app/downloader.py:111-113`) — produção, proxy residencial |
 | ffmpeg / Node.js 20+ | binários de sistema, invocados pelo yt-dlp (`--extract-audio`, `--js-runtimes node`) |
-| Frontend | Tailwind CDN + JS vanilla em `app/static/index.html`, montado em `/static` (`app/main.py:74-75`) |
+| Frontend | Tailwind CDN + JS vanilla em `app/static/index.html`, montado em `/static` |
 | Telegram Bot API | `httpx.post` timeout 10s → `https://api.telegram.org/bot<token>/sendMessage` no watchdog (`scripts/cookie_watchdog.py:39,143-155`); logger httpx/httpcore em WARNING p/ não vazar token na URL |
 
 ### Env vars
 | Var | Source | Purpose |
 |---|---|---|
+| `BAIXA_PLAYER_CLIENTS` | `app/downloader.py:96-105` | NOVO (opt-in): player clients do yt-dlp, default `'tv,android,web'` |
 | `BAIXA_COOKIES_FILE` | `app/downloader.py:103` | Caminho de cookies com precedência sobre `YTDLP_COOKIES_FILE` |
 | `YTDLP_COOKIES_FILE` | `app/downloader.py:19` | Caminho default `/opt/projects/baixa-music/cookies.txt` |
 | `BAIXA_PROXY_URL` | `app/downloader.py:111` | Proxy opcional → flag `--proxy` |
-| `TELEGRAM_BOT_TOKEN` | `scripts/cookie_watchdog.py:134` | Token do bot p/ notificação do watchdog |
-| `TELEGRAM_CHAT_ID` | `scripts/cookie_watchdog.py:135` | Chat de destino das notificações |
-| `BAIXA_WATCHDOG_TEST_URL` | `scripts/cookie_watchdog.py:231` | URL de teste do watchdog; sobrescrita por `--url` |
+| `TELEGRAM_BOT_TOKEN` | `scripts/cookie_watchdog.py:134` | Token do bot p/ notificação do watchdog (segredo, só na VPS) |
+| `TELEGRAM_CHAT_ID` | `scripts/cookie_watchdog.py:135` | Chat de destino das notificações (segredo, só na VPS) |
+| `BAIXA_WATCHDOG_TEST_URL` | `scripts/cookie_watchdog.py:231` | URL de teste do watchdog (conteúdo geral, ex. `dQw4w9WgXcQ`); sobrescrita por `--url` |
 
 Nenhum `.env.example` no repo; `watchdog.env` (só na VPS) é gitignored (`.gitignore:46`).
 

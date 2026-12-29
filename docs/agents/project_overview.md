@@ -8,41 +8,41 @@
 Baixa YouTube converte vídeos do YouTube em arquivos de áudio (mp3/m4a/wav) via API HTTP assíncrona com frontend SPA embutido, usando yt-dlp em subprocesso — e busca vídeos por termo via `ytsearch10`.
 
 ### Business problem
-- Bot-check do YouTube bloqueia IPs de datacenter (VPS) — o sistema contorna via cookies de sessão logada (env `BAIXA_COOKIES_FILE`/`YTDLP_COOKIES_FILE`) + PO-token provider (`app/downloader.py:87-90,100-108`).
+- Bot-check do YouTube bloqueia IPs de datacenter (VPS) — produção padrão PROXY-ONLY: proxy residencial (DataImpulse, via `BAIXA_PROXY_URL`) + PO-token provider (`fetch_pot=always` incondicional) baixam conteúdo geral SEM cookies; cookies são último recurso opcional de servidor para música de gravadora bloqueada por DRM (yt-dlp #12563, falha parcial esperada) (`app/downloader.py:96-105`; `docs/cookies-watchdog.md`).
 - Downloads longos travariam a requisição HTTP — `POST /api/convert` responde 202 imediato e processa em background (`app/main.py:124-146`).
-- Stderr técnico do yt-dlp contém caminhos/cookies que não podem vazar ao cliente — resposta de falha usa `FRIENDLY_ERROR_MESSAGE` fixo, stderr só vai ao log sanitizado (`app/main.py:56,99-115`).
+- Stderr técnico do yt-dlp contém caminhos/cookies que não podem vazar ao cliente — resposta de falha usa `FRIENDLY_ERROR_MESSAGE` fixo, stderr só vai ao log sanitizado (`app/main.py:56-63,99-115`).
 - Busca por termo não pode rodar sem limite — timeout de 30s com kill do subprocesso e termo truncado a 200 chars (`app/downloader.py:14,16,294-306`).
 
 ### Consumers and integrations
 | System | Role |
 |---|---|
-| Frontend SPA (`app/static/index.html`) | `POST /api/convert` → polling `GET status_url` a cada 1500ms → download automático em `completed`; busca via `GET /api/search` (`index.html:214,349`) |
-| yt-dlp (subprocesso) | Extração de áudio (`download_audio`) e busca flat (`search_videos` `ytsearch10:`) (`app/downloader.py:73,262`) |
-| Docker bgutil PO-token provider (127.0.0.1:4416) | Plugin PO-token para contornar bot-check (`app/downloader.py:87-90`) |
-| ffmpeg (sistema) | Transcodificação `--extract-audio`, invocado pelo yt-dlp |
-| Node.js 20+ (sistema) | `--js-runtimes node` p/ desafios nsig/PO (`app/downloader.py:91-93`) |
-| Watchdog cron + Telegram (operador) | Download de teste 4x/dia (`scripts/cookie_watchdog.py`, cron em `scripts/baixa-cookie-watchdog.cron:6`); falha de cookies → notificação Telegram com diagnóstico/playbook; setup em `docs/cookies-watchdog.md` |
+| Frontend SPA (`app/static/index.html`) | `POST /api/convert` → polling `GET status_url` a cada 1500ms → download automático em `completed`; busca via `GET /api/search`; bloco informativo `#cookies-info` (`index.html:134-147`) — texto apenas, sem formulário |
+| yt-dlp (subprocesso) | Extração de áudio (`download_audio`) e busca flat (`search_videos` `ytsearch10:`) (`app/downloader.py`) |
+| Docker bgutil PO-token provider (127.0.0.1:4416) | Plugin PO-token — `fetch_pot=always` incondicional, player clients via env `BAIXA_PLAYER_CLIENTS` (`app/downloader.py:96-105`) |
+| Proxy DataImpulse (produção) | Proxy residencial via `BAIXA_PROXY_URL` → flag `--proxy`; sessão fixa + país embutidos no login da URL |
+| ffmpeg / Node.js 20+ (sistema) | Transcodificação `--extract-audio`; `--js-runtimes node` p/ desafios nsig/PO (`app/downloader.py:84,89`) |
+| Watchdog cron + Telegram (operador) | Download de teste 4x/dia (`scripts/cookie_watchdog.py`; cron `scripts/baixa-cookie-watchdog.cron:6`); falha → notificação Telegram; reconfigurado via env p/ 100% proxy-only (`docs/cookies-watchdog.md`) |
+| Cron yt-dlp update (operador) | Semanal domingo 04:00 — `/etc/cron.d/baixa-ytdlp-update` → `/usr/local/bin/baixa-update-ytdlp` com `flock`, log e rollback (`README.md:154-175`) |
 
 ### Macro flow
 1. SPA envia `POST /api/convert` com `{url, format}`.
 2. `convert_video` cria `task_id` (uuid4), registra em `active_downloads` como `pending` e dispara `asyncio.create_task(_run_download_task)` com referência forte em `_background_tasks` (`app/main.py:126-141`).
-3. Worker muda status para `processing` e executa `download_audio`: monta comando yt-dlp (args explícitos, `shell=False`), extrai áudio em `tempfile.mkdtemp` (`app/main.py:91-98`; `app/downloader.py:73-123`).
+3. Worker muda status para `processing` e executa `download_audio`: monta comando yt-dlp (args explícitos, `shell=False`; player clients via env `BAIXA_PLAYER_CLIENTS`, default `tv,android,web`), extrai áudio em `tempfile.mkdtemp` (`app/main.py:91-98`; `app/downloader.py:73-123`).
 4. Sucesso → `completed` + `file_path`; falha (`DownloaderError`) → `failed` + `FRIENDLY_ERROR_MESSAGE` (`app/main.py:105-121`).
 5. SPA faz polling `GET /api/status/{task_id}`; em `completed` recebe `download_url` (`app/main.py:186-209`).
-6. SPA baixa `GET /api/download/{task_id}` → `FileResponse` attachment; `BackgroundTasks` agenda `_cleanup_task` que remove a task do store e apaga o temp_dir (`app/main.py:212-242`).
-7. Em paralelo, SPA busca por termo: `GET /api/search?q=` → `search_videos` (yt-dlp `--flat-playlist`, timeout 30s, truncado a 10) (`app/main.py:154-183`; `app/downloader.py:262-342`).
+6. SPA baixa `GET /api/download/{task_id}` → `FileResponse` attachment; `BackgroundTasks` agenda `_cleanup_task` que remove a task do store e apaga o temp_dir (`app/main.py:217-242`).
+7. Em paralelo, SPA busca por termo: `GET /api/search?q=` → `search_videos` (yt-dlp `--flat-playlist`, timeout 30s, truncado a 10) (`app/main.py:154-183`; `app/downloader.py:269-349`).
 
 ### Out of scope
-- Fluxo de upload de cookies via HTTP — rota `POST /api/cookies` REMOVIDA (travada por `test_upload_cookies_route_removed_returns_404`, `tests/test_api.py:671`); cookies chegam só via env.
+- Fluxo de upload de cookies via HTTP — rota `POST /api/cookies` REMOVIDA (travada por `test_upload_cookies_route_removed_returns_404`, `tests/test_api.py:707`); cookies chegam só via env, no servidor, como último recurso.
 - Rota `GET /ads.txt` — REMOVIDA.
 - Fila/broker externo — tasks vivem em memória (`app/main.py:51`); múltiplos workers uvicorn quebram o endpoint de status.
 - Banco de dados — nenhum ORM, nenhuma migration.
 - Watchdog de cookies — infra CLI/cron fora da superfície HTTP; não expõe endpoint, só exit codes 0/1/2 e Telegram (`scripts/cookie_watchdog.py`).
 - Build, lint e cobertura — nenhum comando configurado no repo.
-- Nota: `README.md` está parcialmente stale (linhas 47/224 ainda citam o `POST /api/cookies` removido).
 
 ## Related documents
 
 - [`architecture.md`](architecture.md) — camadas, layout de diretórios e fluxos assíncronos
 - [`api_contracts.md`](api_contracts.md) — rotas HTTP, payloads e erros por endpoint
-- [`domain_rules.md`](domain_rules.md) — regras de busca, sanitização de log e estados da tarefa
+- [`domain_rules.md`](domain_rules.md) — regras proxy-only, busca, sanitização e estados da tarefa

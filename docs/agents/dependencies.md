@@ -8,12 +8,13 @@
 | Service | Purpose |
 |---|---|
 | YouTube | Fonte dos vídeos (download e busca `ytsearch10`); extração via yt-dlp com contorno de bot-check |
-| Docker `brainicism/bgutil-ytdlp-pot-provider` (127.0.0.1:4416) | Provider PO-token — plugin `bgutil-ytdlp-pot-provider` + `--extractor-args ...fetch_pot=always` (`app/downloader.py:87-90`); recomendado em produção |
+| Docker `brainicism/bgutil-ytdlp-pot-provider` (127.0.0.1:4416) | Provider PO-token — plugin `bgutil-ytdlp-pot-provider` + `--extractor-args "youtube:player_client={BAIXA_PLAYER_CLIENTS:-tv,android,web};fetch_pot=always"` (`app/downloader.py:96-105`); obrigatório em produção |
+| Proxy DataImpulse (produção) | Proxy residencial via env `BAIXA_PROXY_URL` → flag `--proxy` (`app/downloader.py:111-113`); sessão fixa + país embutidos no login da URL (`LOGIN__cr.<país>;sessid-<id>:SENHA@gw.dataimpulse.com:823`) — padrão proxy-only do deploy |
 | ffmpeg (sistema) | Transcodificação `--extract-audio` (`app/downloader.py:84`), invocado pelo yt-dlp |
-| Node.js 20+ (sistema) | `--js-runtimes node` p/ desafios nsig/PO token (`app/downloader.py:91-93`) |
-| Proxy opcional | env `BAIXA_PROXY_URL` → flag `--proxy` (`app/downloader.py:111-113`) |
-| Telegram Bot API | Notificação do watchdog em falha de cookies: `httpx.post` timeout 10s → `api.telegram.org/bot<token>/sendMessage` (`scripts/cookie_watchdog.py:39,143-155`); segredos via env, sanitizados antes de log/mensagem |
-| VPS baixa-vps | Deploy em `/opt/projects/baixa-music`: cron 4x/dia (`0 */6`) com `flock`, `watchdog.env` (0600, gitignored) e log `/var/log/baixa-cookie-watchdog.log` (`scripts/baixa-cookie-watchdog.cron:6`; setup em `docs/cookies-watchdog.md`) |
+| Node.js 20+ (sistema) | `--js-runtimes node` p/ desafios nsig/PO token (`app/downloader.py:89`) |
+| Telegram Bot API | Notificação do watchdog em falha: `httpx.post` timeout 10s → `api.telegram.org/bot<token>/sendMessage` (`scripts/cookie_watchdog.py:39,143-155`); segredos via env, sanitizados antes de log/mensagem |
+| VPS baixa-vps | Deploy em `/opt/projects/baixa-music`: cron watchdog 4x/dia (`0 */6`) com `flock`, `watchdog.env` (0600, gitignored) e log `/var/log/baixa-cookie-watchdog.log` (`scripts/baixa-cookie-watchdog.cron:6`; setup em `docs/cookies-watchdog.md`, 251 linhas — reescrito p/ proxy-only) |
+| Cron yt-dlp update (VPS) | Semanal domingo 04:00: `/etc/cron.d/baixa-ytdlp-update` → `/usr/local/bin/baixa-update-ytdlp`, `flock`, log `/var/log/baixa-ytdlp-update.log`, rollback `pip install yt-dlp==<versão>` (`README.md:154-175`) |
 
 ### Internal libraries
 Pacote único `app/` — nenhuma lib privada/first-party além do próprio pacote.
@@ -21,7 +22,7 @@ Pacote único `app/` — nenhuma lib privada/first-party além do próprio pacot
 | Package | Role |
 |---|---|
 | `app.main` | Rotas, task store, workers background, mensagens pt-BR fixas |
-| `app.downloader` | Subprocesso yt-dlp (download + busca), cookies via env, sanitize de log, cleanup |
+| `app.downloader` | Command builder yt-dlp (player clients via env `BAIXA_PLAYER_CLIENTS`), subprocesso download + busca, cookies via env, sanitize de log, cleanup |
 | `app.schemas` | Modelos Pydantic e invariantes de status/limite de busca |
 | `scripts.cookie_watchdog` | CLI watchdog: reusa `download_audio`/`cleanup_task_files`/`sanitize_log_text` de `app.downloader`, classifica stderr, notifica Telegram |
 
@@ -41,8 +42,9 @@ Dev: pytest >=8.0.0, pytest-asyncio >=0.23.0 (mesmo manifest, sem lockfile).
 ### Shared infrastructure
 - Sem fila/broker, sem cache, sem observabilidade externa — logging stdout com `task_id` (`app/main.py:29-46`).
 - Entrypoint único: `app.main:app`; uvicorn obrigatoriamente com 1 worker (task store em memória, `app/main.py:51`).
-- Watchdog: infra cron/CLI fora do app FastAPI — `flock -n /var/lock/baixa-cookie-watchdog.lock`, log `/var/log/baixa-cookie-watchdog.log`, `watchdog.env` 0600 só na VPS (`scripts/baixa-cookie-watchdog.cron:6`).
-- Env vars: `BAIXA_COOKIES_FILE`, `BAIXA_PROXY_URL`, `YTDLP_COOKIES_FILE` (`app/downloader.py`); `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `BAIXA_WATCHDOG_TEST_URL` (`scripts/cookie_watchdog.py:134-135,231`). Nenhum `.env.example`; `watchdog.env` gitignored (`.gitignore:46`).
+- Watchdog: infra cron/CLI fora do app FastAPI — `flock -n /var/lock/baixa-cookie-watchdog.lock`, log `/var/log/baixa-cookie-watchdog.log`, `watchdog.env` 0600 só na VPS (`scripts/baixa-cookie-watchdog.cron:6`). Reconfigurado via env (não código) p/ 100% proxy-only: `BAIXA_WATCHDOG_TEST_URL` → conteúdo geral; `BAIXA_COOKIES_FILE` → `/opt/projects/baixa-music/watchdog-cookies.disabled` (inexistente).
+- Update de yt-dlp: cron semanal VPS com rollback (README.md:154-175).
+- Env vars: `BAIXA_PLAYER_CLIENTS` (NOVO, default `'tv,android,web'`), `BAIXA_COOKIES_FILE`, `BAIXA_PROXY_URL`, `YTDLP_COOKIES_FILE` (`app/downloader.py`); `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `BAIXA_WATCHDOG_TEST_URL` (`scripts/cookie_watchdog.py:134-135,231`). Nenhum `.env.example`; `watchdog.env` gitignored (`.gitignore:46`).
 
 ## Related documents
 

@@ -26,9 +26,10 @@ Ciclo de vida: criada `pending` em `POST /api/convert` (`app/main.py:130-137`) �
 #### DownloadResult (dataclass, transitório)
 `app/downloader.py:33-39`: `task_id`, `title` (nome do arquivo sem extensão, `app/downloader.py:162`), `file_path`, `format`, `temp_dir`. Retornado por `download_audio`, não persistido.
 
-#### Cookies (arquivo em disco, via env)
-- Ativo: `BAIXA_COOKIES_FILE` (precedência) ou `YTDLP_COOKIES_FILE` (default `/opt/projects/baixa-music/cookies.txt`) — flag `--cookies` só entra no comando se o arquivo existe (`app/downloader.py:103-108`).
-- SEM fluxo de upload HTTP: rota `POST /api/cookies` removida (404, travado por `tests/test_api.py:671`); não existe gravação, backup `.valido` nem restauração automática.
+#### Cookies (arquivo em disco, via env — último recurso opcional de servidor)
+- Produção padrão PROXY-ONLY: conteúdo geral baixa SEM cookies (proxy + PO token `fetch_pot=always`, `app/downloader.py:96-105`); cookies são último recurso de servidor apenas para música de gravadora DRM (yt-dlp #12563, falha parcial documentada).
+- Ativo: `BAIXA_COOKIES_FILE` (precedência) ou `YTDLP_COOKIES_FILE` (default `/opt/projects/baixa-music/cookies.txt`) — flag `--cookies` só entra no comando se o arquivo existe (`app/downloader.py:103-108`); arquivo inexistente (ex. `watchdog-cookies.disabled` na VPS) = download anônimo.
+- SEM fluxo de upload HTTP: rota `POST /api/cookies` removida (404, travado por `tests/test_api.py:707`); não existe gravação, backup `.valido` nem restauração automática.
 - `_cookies_tem_login` checa `SID`/`LOGIN_INFO`/`SAPISID` (`_LOGIN_COOKIES`, `app/downloader.py:22-31`) apenas para anexar hints ao stderr de bot-check no log.
 - `.gitignore` protege `cookies.txt`/`*.cookies.txt` e áudio gerado.
 
@@ -43,5 +44,5 @@ Nenhum cache configurado — task store em `active_downloads` é o único estado
 ## Related documents
 
 - [`architecture.md`](architecture.md) — fluxo assíncrono que manipula estas entidades
-- [`domain_rules.md`](domain_rules.md) — regras de cookies e ciclo de vida
+- [`domain_rules.md`](domain_rules.md) — regras proxy-only, cookies e ciclo de vida
 - [`api_contracts.md`](api_contracts.md) — como as entidades aparecem nas respostas HTTP
