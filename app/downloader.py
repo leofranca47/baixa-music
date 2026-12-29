@@ -276,7 +276,7 @@ async def search_videos(termo: str) -> List[Dict[str, Any]]:
         "-m",
         "yt_dlp",
         "--flat-playlist",
-        "--print", "json",
+        "--print", "%()j",
         "--no-warnings",
         f"ytsearch10:{termo}",
     ]

@@ -358,7 +358,7 @@ async def test_search_videos_uses_ytsearch10_flat_and_no_extract_audio():
     assert sum(1 for arg in cmd if str(arg).startswith("ytsearch10:")) == 1
     assert "--flat-playlist" in cmd
     assert "--print" in cmd
-    assert cmd[cmd.index("--print") + 1] == "json"
+    assert cmd[cmd.index("--print") + 1] == "%()j"
     assert "--extract-audio" not in cmd
     assert "-o" not in cmd
     assert not kwargs.get("shell", False)
