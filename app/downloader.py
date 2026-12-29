@@ -120,8 +120,18 @@ async def download_audio(url: str, audio_format: str, task_id: str) -> DownloadR
 
     # Cookies de sessão autenticada contornam bloqueios de IP de datacenter
     # (bot-check/403); o arquivo é opcional e a flag só entra se existir.
-    if os.path.isfile(YTDLP_COOKIES_FILE):
+    # BAIXA_COOKIES_FILE tem precedência; sem ela, mantém o caminho legado.
+    cookies_file = os.environ.get("BAIXA_COOKIES_FILE")
+    if cookies_file:
+        if os.path.isfile(cookies_file):
+            cmd += ["--cookies", cookies_file]
+    elif os.path.isfile(YTDLP_COOKIES_FILE):
         cmd += ["--cookies", YTDLP_COOKIES_FILE]
+
+    # Proxy opcional via ambiente; ausente por padrão (nenhum proxy utilizado).
+    proxy_url = os.environ.get("BAIXA_PROXY_URL")
+    if proxy_url:
+        cmd += ["--proxy", proxy_url]
 
     cmd.append(str(url))
 
