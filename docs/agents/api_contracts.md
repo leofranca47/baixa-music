@@ -16,6 +16,8 @@
 
 Rotas REMOVIDAS: `POST /api/cookies` (retorna 404 — travado por `test_upload_cookies_route_removed_returns_404`, `tests/test_api.py:671`) e `GET /ads.txt`. Fonte: `app/main.py:77-242`. Mount adicional: `/static` → `StaticFiles(directory=app/static)` (`app/main.py:74-75`).
 
+O watchdog de cookies NÃO é endpoint HTTP — é CLI/cron (`scripts/cookie_watchdog.py --url|--enviar-teste`; cron `scripts/baixa-cookie-watchdog.cron:6`). Contrato de saída: exit codes 0 (sucesso, silencioso) / 1 (falha) / 2 (`BAIXA_WATCHDOG_TEST_URL` ausente); efeito colateral em falha = mensagem Telegram (não JSON, texto plano via `api.telegram.org/bot<token>/sendMessage`).
+
 ### POST /api/convert
 - Request: `{url: HttpUrl (http:// ou https://), format: "mp3"|"m4a"|"wav" (default "mp3")}` — validado por `ConvertRequest` (`app/schemas.py:19-31`); 422 automático do FastAPI em payload inválido.
 - Response 202 (`ConvertAcceptedResponse`, `app/schemas.py:34-37`); dispara `_run_download_task` via `asyncio.create_task` com referência forte em `_background_tasks` (`app/main.py:139-141`).

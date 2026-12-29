@@ -12,7 +12,8 @@
 | ffmpeg (sistema) | Transcodificação `--extract-audio` (`app/downloader.py:84`), invocado pelo yt-dlp |
 | Node.js 20+ (sistema) | `--js-runtimes node` p/ desafios nsig/PO token (`app/downloader.py:91-93`) |
 | Proxy opcional | env `BAIXA_PROXY_URL` → flag `--proxy` (`app/downloader.py:111-113`) |
-| VPS baixa-vps | Destino de deploy conhecido (fora do repo) |
+| Telegram Bot API | Notificação do watchdog em falha de cookies: `httpx.post` timeout 10s → `api.telegram.org/bot<token>/sendMessage` (`scripts/cookie_watchdog.py:39,143-155`); segredos via env, sanitizados antes de log/mensagem |
+| VPS baixa-vps | Deploy em `/opt/projects/baixa-music`: cron 4x/dia (`0 */6`) com `flock`, `watchdog.env` (0600, gitignored) e log `/var/log/baixa-cookie-watchdog.log` (`scripts/baixa-cookie-watchdog.cron:6`; setup em `docs/cookies-watchdog.md`) |
 
 ### Internal libraries
 Pacote único `app/` — nenhuma lib privada/first-party além do próprio pacote.
@@ -22,6 +23,7 @@ Pacote único `app/` — nenhuma lib privada/first-party além do próprio pacot
 | `app.main` | Rotas, task store, workers background, mensagens pt-BR fixas |
 | `app.downloader` | Subprocesso yt-dlp (download + busca), cookies via env, sanitize de log, cleanup |
 | `app.schemas` | Modelos Pydantic e invariantes de status/limite de busca |
+| `scripts.cookie_watchdog` | CLI watchdog: reusa `download_audio`/`cleanup_task_files`/`sanitize_log_text` de `app.downloader`, classifica stderr, notifica Telegram |
 
 ### Runtime dependencies (requirements.txt)
 | Package | Version | Purpose |
@@ -29,7 +31,7 @@ Pacote único `app/` — nenhuma lib privada/first-party além do próprio pacot
 | fastapi | >=0.115.0 | Framework web/rotas/ASGI |
 | uvicorn | >=0.30.0 | Servidor ASGI (1 worker obrigatório) |
 | pydantic | >=2.7.0 | Validação de payloads |
-| httpx | >=0.27.0 | Cliente HTTP (nos testes: `ASGITransport` in-process) |
+| httpx | >=0.27.0 | Cliente HTTP — testes (`ASGITransport` in-process) e Telegram Bot API no watchdog (`scripts/cookie_watchdog.py:145`) |
 | yt-dlp | >=2026.10.26 | Extração de áudio e busca via subprocesso |
 | bgutil-ytdlp-pot-provider | >=2.0.2 | Plugin PO-token |
 | python-multipart | >=0.0.32 | Inerte/legado — nenhuma rota multipart existe (upload de cookies removido) |
@@ -39,7 +41,8 @@ Dev: pytest >=8.0.0, pytest-asyncio >=0.23.0 (mesmo manifest, sem lockfile).
 ### Shared infrastructure
 - Sem fila/broker, sem cache, sem observabilidade externa — logging stdout com `task_id` (`app/main.py:29-46`).
 - Entrypoint único: `app.main:app`; uvicorn obrigatoriamente com 1 worker (task store em memória, `app/main.py:51`).
-- Env vars: `BAIXA_COOKIES_FILE`, `BAIXA_PROXY_URL`, `YTDLP_COOKIES_FILE` (`app/downloader.py`; nenhum `.env.example`).
+- Watchdog: infra cron/CLI fora do app FastAPI — `flock -n /var/lock/baixa-cookie-watchdog.lock`, log `/var/log/baixa-cookie-watchdog.log`, `watchdog.env` 0600 só na VPS (`scripts/baixa-cookie-watchdog.cron:6`).
+- Env vars: `BAIXA_COOKIES_FILE`, `BAIXA_PROXY_URL`, `YTDLP_COOKIES_FILE` (`app/downloader.py`); `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `BAIXA_WATCHDOG_TEST_URL` (`scripts/cookie_watchdog.py:134-135,231`). Nenhum `.env.example`; `watchdog.env` gitignored (`.gitignore:46`).
 
 ## Related documents
 

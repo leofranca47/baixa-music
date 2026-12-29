@@ -25,10 +25,19 @@ Todas as mensagens de erro HTTP são constantes pt-BR no topo do módulo: `FRIEN
 ### 7. Logging com task_id contextual
 `_TaskIdFormatter` injeta `task_id` (default `-`) em cada linha de log; workers usam `logging.LoggerAdapter(logger, {"task_id": ...})` (`app/main.py:29-46,92`). Enforcado por testes com `caplog`.
 
+### 8. Segredos nunca logados nem notificados (watchdog)
+Watchdog reusa `sanitize_log_text` (caminhos/valores de cookies → `[cookies]`/`[cookie]`) e adiciona `_sanitizar_segredos` — `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` → `[segredo]` — antes de log e mensagem Telegram (`scripts/cookie_watchdog.py:84-91,157,243,258`). Loggers `httpx`/`httpcore` forçados a WARNING porque httpx loga a URL completa (que contém o token em `/bot<token>/sendMessage`) em INFO (`scripts/cookie_watchdog.py:218-221`; fix 7cfe58f). Enforcado por `tests/test_cookie_watchdog.py` (20 testes: token nunca logado, valores de cookies não vazam, falha de envio sanitizada).
+
+### 9. Classificação de erro determinística e pura
+`classificar_erro` é função pura (sem I/O) que retorna exatamente 1 de 4 categorias por prioridade fixa — 1 `cookie invalidado` ('no longer valid'/'rotated') > 2 `DRM experiment` ('drm protected'/'format is not available') > 3 `bot-check` ('Sign in to confirm') > 4 `outro erro`; case-insensitive, primeiro match vence (`scripts/cookie_watchdog.py:168-190`). Enforcado por 10 testes de classificação com casos de sobreposição de categorias validando prioridade (`tests/test_cookie_watchdog.py`).
+
+### 10. Exit codes como contrato de CLI
+Watchdog retorna int: 0 sucesso (silencioso) ou envio de teste ok, 1 falha (download ou notificação), 2 `BAIXA_WATCHDOG_TEST_URL` ausente (`scripts/cookie_watchdog.py:193-264`). Enforcado por testes de exit code (`tests/test_cookie_watchdog.py`).
+
 ### Enforcement
 - Sem linter/formatter configurado no repo (nenhum `ruff`/`flake8`/`pre-commit` no manifest).
-- Gate de qualidade existente: `ralph.sh` — gate 2 roda `.venv/bin/pytest <abs>/tests/` (51 testes).
-- Convenções verificadas em `app/main.py`, `app/downloader.py`, `app/schemas.py`.
+- Gate de qualidade existente: `ralph.sh` — gate 2 roda `.venv/bin/pytest <abs>/tests/` (71 testes).
+- Convenções verificadas em `app/main.py`, `app/downloader.py`, `app/schemas.py`, `scripts/cookie_watchdog.py`.
 
 ## Related documents
 

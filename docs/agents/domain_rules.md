@@ -9,7 +9,8 @@
 - Formatos de áudio: `mp3` (default), `m4a`, `wav` (`app/schemas.py:6-9,21`).
 - Busca por termo: máximo 10 resultados, termo máximo 200 caracteres, timeout 30s (`app/downloader.py:14,16,342`).
 - Autenticação YouTube por cookies de sessão logada via env (sem fluxo de upload HTTP — rota `POST /api/cookies` removida); PO-token via provider externo.
-- Segredo de log: caminhos e valores de cookies nunca aparecem em log.
+- Watchdog de cookies: download de teste 4x/dia via cron na VPS, reusando `download_audio` do app; falha classifica stderr em 4 categorias e notifica via Telegram (`scripts/cookie_watchdog.py`).
+- Segredo de log: caminhos e valores de cookies nunca aparecem em log; token/chat_id do Telegram também não (`_sanitizar_segredos`).
 
 ### Tarefa só pode ser baixada uma vez
 `GET /api/download/{task_id}` agenda `_cleanup_task` via `BackgroundTasks` — remove a task do `active_downloads` e apaga o `temp_dir` após o stream (`app/main.py:212-215,235`). Segunda chamada, task inexistente ou status não-`completed` → 404 "Arquivo não encontrado ou já expirado." (`app/main.py:219-229`); arquivo físico sumido → 404 "Arquivo físico não encontrado em disco." (`app/main.py:230-232`).
@@ -31,6 +32,24 @@ Estender: novo caso de erro = nova constante pt-BR em `app/main.py:56-63` + bran
 
 ### Normalização de resultado de busca
 `_normalizar_resultado_busca` (`app/downloader.py:231-259`): `video_id` obrigatório (sem ele, descarta); `url` = `watch?v={video_id}`; defaults pt-BR `'Sem título'`/`'Canal desconhecido'`; duração aceita int ou string `'3:45'` → segundos (`_normalizar_duracao`, `downloader.py:176-198`); visualizações normalizadas ou `None` (`downloader.py:201-211`); thumbnail com fallback `https://i.ytimg.com/vi/{video_id}/hqdefault.jpg` (`downloader.py:214-228`).
+
+### Watchdog: classificação de falha de cookies (4 categorias, prioridade determinística)
+`classificar_erro` (`scripts/cookie_watchdog.py:168-190`) — função pura, case-insensitive, primeiro match vence:
+
+| Prioridade | Categoria | Padrões no stderr |
+|---|---|---|
+| 1 | `cookie invalidado` | 'no longer valid' ou 'rotated' |
+| 2 | `DRM experiment` | 'drm protected' ou 'format is not available' |
+| 3 | `bot-check` | 'Sign in to confirm' |
+| 4 | `outro erro` | nenhum dos anteriores |
+
+Estender: nova categoria = nova constante + novo branch `if` na ordem de prioridade + entradas em `DIAGNOSTICOS_POR_CATEGORIA`/`PASSOS_POR_CATEGORIA` (playbooks por categoria, `scripts/cookie_watchdog.py:46-100`). Enforcado por 10 testes de classificação com sobreposições (`tests/test_cookie_watchdog.py`).
+
+### Watchdog: sucesso é silencioso; falha notifica com playbook
+- Sucesso do download de teste → `cleanup_task_files(temp_dir)` + nenhuma notificação + exit 0 (`scripts/cookie_watchdog.py:262-264`).
+- Falha → `montar_mensagem` compõe diagnóstico + passo a passo da categoria; categoria `bot-check` é enriquecida com `_cookies_tem_login` (checa `SID`/`LOGIN_INFO`/`SAPISID`); stderr sanitizado duplamente: `sanitize_log_text` + `_sanitizar_segredos` (`scripts/cookie_watchdog.py:102-165,243-257`).
+- `--enviar-teste` envia `MENSAGEM_TESTE` fixa e encerra; exit 1 se o envio falhar (`scripts/cookie_watchdog.py:225-229`).
+- Falha de envio ao Telegram é sanitizada no log e vira exit 1 — nunca derruba a classificação (`scripts/cookie_watchdog.py:155-159,251-255`).
 
 ### Cookies via env, sem fluxo de upload
 Rota `POST /api/cookies` REMOVIDA — travada por `test_upload_cookies_route_removed_returns_404` (`tests/test_api.py:671`). Cookies chegam só por ambiente: `BAIXA_COOKIES_FILE` com precedência; sem ela, `YTDLP_COOKIES_FILE` (default `/opt/projects/baixa-music/cookies.txt`) (`app/downloader.py:103-108`). A flag `--cookies` só entra no comando se o arquivo existe. `_cookies_tem_login` (checa `SID`/`LOGIN_INFO`/`SAPISID`, `app/downloader.py:22-31`) é usada apenas para anexar hints ao stderr de bot-check — não existe gravação, backup `.valido` nem restauração.

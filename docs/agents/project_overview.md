@@ -21,6 +21,7 @@ Baixa YouTube converte vídeos do YouTube em arquivos de áudio (mp3/m4a/wav) vi
 | Docker bgutil PO-token provider (127.0.0.1:4416) | Plugin PO-token para contornar bot-check (`app/downloader.py:87-90`) |
 | ffmpeg (sistema) | Transcodificação `--extract-audio`, invocado pelo yt-dlp |
 | Node.js 20+ (sistema) | `--js-runtimes node` p/ desafios nsig/PO (`app/downloader.py:91-93`) |
+| Watchdog cron + Telegram (operador) | Download de teste 4x/dia (`scripts/cookie_watchdog.py`, cron em `scripts/baixa-cookie-watchdog.cron:6`); falha de cookies → notificação Telegram com diagnóstico/playbook; setup em `docs/cookies-watchdog.md` |
 
 ### Macro flow
 1. SPA envia `POST /api/convert` com `{url, format}`.
@@ -36,6 +37,7 @@ Baixa YouTube converte vídeos do YouTube em arquivos de áudio (mp3/m4a/wav) vi
 - Rota `GET /ads.txt` — REMOVIDA.
 - Fila/broker externo — tasks vivem em memória (`app/main.py:51`); múltiplos workers uvicorn quebram o endpoint de status.
 - Banco de dados — nenhum ORM, nenhuma migration.
+- Watchdog de cookies — infra CLI/cron fora da superfície HTTP; não expõe endpoint, só exit codes 0/1/2 e Telegram (`scripts/cookie_watchdog.py`).
 - Build, lint e cobertura — nenhum comando configurado no repo.
 - Nota: `README.md` está parcialmente stale (linhas 47/224 ainda citam o `POST /api/cookies` removido).
 

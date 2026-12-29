@@ -35,6 +35,7 @@ Ciclo de vida: criada `pending` em `POST /api/convert` (`app/main.py:130-137`) �
 ### Storage
 - Engine: nenhum banco — sistema de arquivos + memória do processo. Sem migrations, sem ORM, sem schema versionado.
 - Áudio: temp dirs por task (`tempfile.mkdtemp`); cleanup via `cleanup_task_files` → `shutil.rmtree(ignore_errors=True)` (`app/downloader.py:345-348`), também em qualquer exceção do download (`app/downloader.py:172-174`) e pós-stream (`app/main.py:212-215`).
+- Watchdog usa o mesmo modelo em disco sem task store: `download_audio(test_url, "mp3", "watchdog")` gera temp_dir efêmero; sucesso → `cleanup_task_files(result.temp_dir)` imediato (não há registro em `active_downloads`) (`scripts/cookie_watchdog.py:240,262`).
 
 ### Cache
 Nenhum cache configurado — task store em `active_downloads` é o único estado em memória (perdido em restart; exige uvicorn com 1 worker). Busca não tem cache: cada `GET /api/search` executa um subprocesso yt-dlp novo.

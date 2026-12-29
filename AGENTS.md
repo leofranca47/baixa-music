@@ -17,12 +17,12 @@
 
 | Command | Purpose |
 |---|---|
-| `python3 -m venv .venv` | Cria virtualenv (`.venv/` é gitignored) |
-| `source .venv/bin/activate` | Ativa venv |
-| `pip install -r requirements.txt` | Instala runtime + testes (manifest único, floors de versão) |
+| `python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt` | Cria venv e instala runtime + testes (manifest único, floors de versão) |
 | `uvicorn app.main:app --reload --host 127.0.0.1 --port 8000` | Servidor dev (OBRIGATÓRIO 1 worker — task store em memória) |
-| `pytest` | Suite completa: 51 testes (31 `test_api.py` + 20 `test_downloader.py`) |
+| `pytest` | Suite completa: 71 testes (31 `test_api.py` + 20 `test_downloader.py` + 20 `test_cookie_watchdog.py`) |
 | `.venv/bin/pytest <abs>/tests/` | Gate 2 do `ralph.sh` (orquestrador, engine opencode) |
+| `.venv/bin/python scripts/cookie_watchdog.py [--url <url>] \| [--enviar-teste]` | Roda watchdog de cookies manualmente — exit 0 sucesso/silencioso, 1 falha, 2 `BAIXA_WATCHDOG_TEST_URL` ausente (`cookie_watchdog.py:193-264`) |
+| `0 */6 * * * root cd /opt/projects/baixa-music && set -a && . ./watchdog.env && set +a && flock -n /var/lock/baixa-cookie-watchdog.lock .venv/bin/python scripts/cookie_watchdog.py >> /var/log/baixa-cookie-watchdog.log 2>&1` | Cron de produção (4x/dia) — `scripts/baixa-cookie-watchdog.cron:6` |
 
 - Build: nenhum — aplicação Python pura (FastAPI servida por uvicorn).
 - Lint: nenhum linter/formatter configurado.
@@ -32,36 +32,37 @@
 
 Sem linter — convenções observadas no código (sem enforcement automatizado):
 
-- Subprocesso yt-dlp com args explícitos e `shell=False` (`app/downloader.py`): download em `downloader.py:118-122`; busca em `downloader.py:285-289` com termo como UM argumento, timeout 30s + kill.
-- Flags condicionais `--cookies`/`--proxy` só entram no comando quando cookies/proxy existem (`app/downloader.py`).
-- Validação Pydantic nos schemas: `ConvertRequest` exige `http(s)://`; `TaskStatusResponse` restringe `download_url` a `completed` e `error_message` a `failed` (`app/schemas.py`).
-- Mensagens pt-BR fixas centralizadas em `app/main.py:56-63`: `FRIENDLY_ERROR_MESSAGE`, `SEARCH_EMPTY`/`SEARCH_TOO_LONG`/`SEARCH_ERROR`/`SEARCH_TIMEOUT`.
-- Busca via `yt-dlp --flat-playlist 'ytsearch10:{termo}'`; resultados truncados a 10 e normalizados (título 'Sem título', canal 'Canal desconhecido', thumbnail fallback `i.ytimg.com` hqdefault).
-- stderr técnico NUNCA vai para a resposta HTTP: cliente recebe `FRIENDLY_ERROR_MESSAGE` fixo pt-BR; stderr sanitizado só no log (`app/main.py`).
-- Logs sanitizados: caminhos de cookies → `[cookies]`, valores → `[cookie]` (`app/downloader.py`).
-- Background tasks: `asyncio.create_task` com referência forte em `_background_tasks` (`app/main.py`).
-- SPA vanilla JS (`app/static/index.html`): `startConversion()` rola suavemente até o card de status via `statusCard.scrollIntoView({behavior:'smooth', block:'start'})` logo após `showStatus('loading',...)` (`index.html:387`) — cobre os 2 pontos de entrada (botão Baixar dos resultados e submit do form), ambos convergem em `startConversion`.
-- Testes: pytest-asyncio (`asyncio_mode=auto`), httpx `AsyncClient` com `ASGITransport` in-process, `unittest.mock` (`tests/`).
+- Subprocesso yt-dlp com args explícitos e `shell=False` (`app/downloader.py`): download em `downloader.py:118-122`; busca em `downloader.py:285-289` com termo como UM argumento, timeout 30s + kill (`downloader.py:294-306`).
+- Flags condicionais `--cookies`/`--proxy` só entram no comando quando cookies/proxy existem; cookies são lidos via env a cada conversão, sem restart (`app/downloader.py`).
+- Validação Pydantic nos schemas: `ConvertRequest` exige `http(s)://`; `download_url` restrito a `completed` e `error_message` a `failed` (`app/schemas.py`).
+- Mensagens pt-BR fixas centralizadas em `app/main.py`; stderr técnico NUNCA vai para a resposta HTTP — cliente recebe mensagem fixa, stderr sanitizado só no log.
+- Logs sanitizados: `sanitize_log_text` mascara caminhos de cookies → `[cookies]` e valores → `[cookie]` (`app/downloader.py`); watchdog reusa `sanitize_log_text` e adiciona `_sanitizar_segredos` (token/chat_id → `[segredo]`) (`scripts/cookie_watchdog.py`).
+- Busca via `yt-dlp --flat-playlist 'ytsearch10:{termo}'`; resultados truncados a 10 e normalizados.
+- Watchdog (`scripts/cookie_watchdog.py`): `classificar_erro` com 4 categorias em prioridade determinística — 1 cookie invalidado (`'no longer valid'`/`'rotated'`) > 2 DRM (`'drm protected'`/`'format is not available'`) > 3 bot-check (`'Sign in to confirm'`) > 4 outro; case-insensitive, primeiro match (`cookie_watchdog.py:168-190`); playbooks `DIAGNOSTICOS_POR_CATEGORIA` + `PASSOS_POR_CATEGORIA`; `montar_mensagem` enriquece bot-check com `_cookies_tem_login`; logs httpx/httpcore em WARNING para não vazar token na URL.
+- Background tasks: `asyncio.create_task` com referência forte em `_background_tasks` (`app/main.py:139-141`).
+- SPA vanilla JS (`app/static/index.html`): `startConversion()` rola suavemente até o card de status (`index.html:387`) nos 2 pontos de entrada.
+- Testes: pytest-asyncio (`asyncio_mode=auto`), httpx `AsyncClient` com `ASGITransport` in-process, `unittest.mock` (`tests/`); testes de classificação do watchdog são puramente unitários com casos de sobreposição de categorias para validar prioridade.
 
 Detalhes: [docs/agents/coding_guidelines.md](docs/agents/coding_guidelines.md).
 
 ## 3. Agent Communication & Behavioral Guidelines
 
 - Responda em pt-BR (idioma do README e das mensagens de erro do app).
-- Mudanças mínimas e cirúrgicas; siga padrões existentes em `app/` e `tests/`.
-- Todo bug fix ou feature passa por `pytest` (51 testes) antes de declarar pronto.
+- Mudanças mínimas e cirúrgicas; siga padrões existentes em `app/`, `scripts/` e `tests/`.
+- Todo bug fix ou feature passa por `pytest` (71 testes) antes de declarar pronto.
 
 ### Never in this repository
 
-- Nunca exponha stderr técnico do yt-dlp na resposta HTTP ao cliente — testes de API (`tests/test_api.py`, gate 2 do `ralph.sh`) verificam logging seguro e mensagem fixa.
+- Nunca exponha stderr técnico do yt-dlp na resposta HTTP ao cliente — guard tests (`tests/test_api.py`) verificam logging seguro e mensagem fixa.
+- Nunca reintroduza `POST /api/cookies` ou `/ads.txt` — ambos removidos; guard test `tests/test_api.py:671` falha se voltarem.
 - Nunca rode uvicorn com múltiplos workers — o task store é em memória e o endpoint de status quebra.
-- Nunca passe termo de busca como múltiplos argumentos ou shell=True — termo é UM argumento com `shell=False` (`app/downloader.py:285-289`).
-- Nunca commite `cookies.txt`/`*.cookies.txt`/áudio gerado (`.gitignore`).
-- Nunca logue valores de cookies sem passar pela sanitização (`app/downloader.py`).
+- Nunca passe termo de busca como múltiplos argumentos ou `shell=True` — termo é UM argumento com `shell=False` (`app/downloader.py:285-289`).
+- Nunca logue token do Telegram/chat_id sem passar por `_sanitizar_segredos` — teste verifica que token nunca é logado (`scripts/cookie_watchdog.py`, `tests/test_cookie_watchdog.py`).
+- Nunca commite `cookies.txt`, `watchdog.env` ou áudio gerado (`.gitignore`, `watchdog.env` em `.gitignore:46`).
 
 ## 4. Setup, Troubleshooting and Tips
 
-Pré-requisitos: Python 3.10+, Node.js 20+ (yt-dlp roda com `--js-runtimes node`), ffmpeg, yt-dlp, docker bgutil PO token provider (`127.0.0.1:4416`).
+Pré-requisitos: Python 3.10+, Node.js 20+ (yt-dlp roda com `--js-runtimes node`), ffmpeg, yt-dlp, docker bgutil PO token provider (`127.0.0.1:4416`), Telegram Bot API (watchdog, `api.telegram.org/bot<token>/sendMessage`, timeout 10s).
 
 ```sh
 python3 -m venv .venv
@@ -70,30 +71,36 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Variáveis de ambiente (`app/downloader.py`; nenhum `.env.example` no repo):
+Variáveis de ambiente (`app/downloader.py`, `scripts/cookie_watchdog.py`; nenhum `.env.example` no repo):
 
-- `BAIXA_COOKIES_FILE` — caminho do arquivo de cookies (precedência)
-- `BAIXA_PROXY_URL` — proxy opcional (`--proxy`)
-- `YTDLP_COOKIES_FILE` — default `/opt/projects/baixa-music/cookies.txt`
+- `BAIXA_COOKIES_FILE` — caminho do arquivo de cookies (precedência, `downloader.py:103`)
+- `BAIXA_PROXY_URL` — proxy opcional `--proxy` (`downloader.py:111`)
+- `YTDLP_COOKIES_FILE` — default `/opt/projects/baixa-music/cookies.txt` (`downloader.py:19`)
+- `TELEGRAM_BOT_TOKEN` — token do bot do watchdog (`cookie_watchdog.py:134`)
+- `TELEGRAM_CHAT_ID` — chat de destino das notificações (`cookie_watchdog.py:135`)
+- `BAIXA_WATCHDOG_TEST_URL` — URL de teste do watchdog; sobrescrita por `--url` (`cookie_watchdog.py:231`)
 
-- Cookies são consumidos via env (o endpoint de upload `POST /api/cookies` foi REMOVIDO); validação de sessão `SID`/`LOGIN_INFO`/`SAPISID` só gera hint de log.
-- `GET /api/search` retorna 422 termo vazio, 422 termo >200 chars, 502 erro yt-dlp, 504 timeout 30s.
+Watchdog deploy (VPS `/opt/projects/baixa-music`): `watchdog.env` (permissão 0600, gitignored, só na VPS) carregado via `set -a` no cron 4x/dia com `flock` e log em `/var/log/baixa-cookie-watchdog.log`. Sucesso é silencioso + `cleanup_task_files`; falha classifica stderr e notifica via Telegram. Exit codes: 0 sucesso, 1 falha, 2 `BAIXA_WATCHDOG_TEST_URL` ausente.
 
 | Sintoma | Check |
 |---|---|
 | Endpoint de status não encontra tarefa | uvicorn rodando com >1 worker — task store é em memória; rode com 1 worker |
-| `POST /api/cookies` retorna 404 | Endereço removido — cookies agora via `BAIXA_COOKIES_FILE`/`YTDLP_COOKIES_FILE` |
+| `POST /api/cookies` ou `/ads.txt` retorna 404 | Endpoints removidos — cookies via env; guard test `test_api.py:671` |
 | Busca retorna 502/504 | yt-dlp falhou ou excedeu 30s — cheque stderr sanitizado no log |
+| Watchdog exit 2 | `BAIXA_WATCHDOG_TEST_URL` ausente — exporte em `watchdog.env` ou passe `--url` |
+| Falha no download sem notificação Telegram | Falha de envio é sanitizada e retorna exit 1 — cheque `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID` |
 
 ## 5. References
 
 | Doc | Purpose |
 |---|---|
-| [README.md](README.md) | Documentação principal (pt-BR): arquitetura, setup, uso — linhas 47/224 ainda citam `POST /api/cookies` removido (README stale) |
+| [README.md](README.md) | Documentação principal (pt-BR) — STALE: linha 47 cita `POST /api/cookies` removido |
+| [docs/cookies-watchdog.md](docs/cookies-watchdog.md) | Setup operacional do watchdog de cookies (207 linhas) |
 | [requirements.txt](requirements.txt) | Manifest único de dependências (runtime + testes, floors de versão) |
 | [pytest.ini](pytest.ini) | Config pytest: `pythonpath=.`, `asyncio_mode=auto` |
 | [ralph.sh](ralph.sh) | Wrapper do orquestrador ralph (engine opencode; gate 2 = pytest) |
-| [.gitignore](.gitignore) | Ignora cookies, áudio gerado, `.venv/` |
+| [scripts/baixa-cookie-watchdog.cron](scripts/baixa-cookie-watchdog.cron) | Artefato de cron de produção do watchdog |
+| [.gitignore](.gitignore) | Ignora cookies, `watchdog.env` (:46), áudio gerado, `.venv/` |
 
 ## 6. Agent Documentation
 

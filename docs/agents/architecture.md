@@ -19,7 +19,14 @@ baixa-youtube/
 │   └── static/
 │       └── index.html       # SPA única (Tailwind CDN + JS vanilla, polling 1500ms, busca por termo,
 │                            #   scroll suave ao card de status ao iniciar conversão index.html:387)
-├── tests/                   # pytest (51 testes: 31 test_api.py + 20 test_downloader.py)
+├── scripts/                 # NEW: infra watchdog de cookies (fora do app FastAPI)
+│   ├── cookie_watchdog.py   # CLI 268 linhas: download de teste via download_audio reusado do app,
+│   │                        #   classificação de stderr em 4 categorias, notificação Telegram, exit 0/1/2
+│   └── baixa-cookie-watchdog.cron  # cron 4x/dia (*/6h) p/ VPS: flock + watchdog.env + log
+├── tests/                   # pytest (71 testes: 31 test_api.py + 20 test_downloader.py
+│                            #   + 20 test_cookie_watchdog.py)
+├── docs/agents/             # 8 docs gerados
+├── docs/cookies-watchdog.md # NEW: setup operacional do watchdog (bot/env/cron/VPS, 207 linhas)
 ├── pytest.ini               # pythonpath=., asyncio_mode=auto
 ├── requirements.txt         # manifest único runtime+testes, floors de versão
 ├── ralph.sh                 # wrapper do orquestrador ralph (gate 2 = pytest)
@@ -33,7 +40,8 @@ baixa-youtube/
 | `app/downloader.py` | Comando yt-dlp (args explícitos, `shell=False`) para download e busca, subprocesso asyncio com timeout/kill, resolução de cookies via env, `sanitize_log_text`, normalização de resultados, cleanup de temp_dir | Rotas HTTP, schemas de resposta |
 | `app/schemas.py` | Enums `AudioFormat`/`TaskStatus`, validação de payload (`ConvertRequest`), invariantes de status (`TaskStatusResponse`), `SearchResult`/`SearchResponse` (max 10), `ConvertResponse` legado obsoleto | Execução de download, orquestração |
 | `app/static/` | SPA index.html (polling 1500ms, busca, colar URL, scroll suave ao card de status em `startConversion` — ambos os pontos de entrada convergem: botão de busca `index.html:314` e submit do form `index.html:443-449`) | Lógica de negócio |
-| `tests/` | Cobertura de rotas, schemas, subprocesso, busca, logging seguro, 404 da rota de cookies removida | — |
+| `scripts/` | Watchdog de cookies: CLI `cookie_watchdog.py` (reusa `download_audio`/`cleanup_task_files`/`sanitize_log_text` de `app.downloader`), classificação de erro, notificação Telegram | Rotas HTTP — watchdog é infra cron/CLI, NÃO endpoint (`scripts/cookie_watchdog.py`) |
+| `tests/` | Cobertura de rotas, schemas, subprocesso, busca, logging seguro, 404 da rota de cookies removida; classificação/silêncio/exit codes/segredos do watchdog (20 testes) | — |
 
 ### External integration points
 | System | Client/config | Notes |
@@ -43,6 +51,8 @@ baixa-youtube/
 | ffmpeg / Node.js | flags `--extract-audio`, `--js-runtimes node` (`app/downloader.py:84,93`) | Dependências de sistema, fora do requirements |
 | Proxy | env `BAIXA_PROXY_URL` → flag `--proxy` (`app/downloader.py:111-113`) | Opcional, ausente por padrão |
 | Cookies | env `BAIXA_COOKIES_FILE` (precedência) ou `YTDLP_COOKIES_FILE` (`app/downloader.py:103-108`) | Flag `--cookies` só entra se o arquivo existe; SEM fluxo de upload HTTP (rota removida) |
+| Telegram Bot API | `httpx.post` timeout 10s → `api.telegram.org/bot<token>/sendMessage` (`scripts/cookie_watchdog.py:39,143-155`) | Só no watchdog; token/chat via env; logger httpx/httpcore em WARNING p/ não vazar token na URL (fix 7cfe58f) |
+| Cron VPS | `scripts/baixa-cookie-watchdog.cron:6` — 4x/dia (`0 */6`), `flock -n`, `watchdog.env` (0600, gitignored) | Deploy em `/opt/projects/baixa-music`; log em `/var/log/baixa-cookie-watchdog.log` |
 
 ### Macro flow: conversão assíncrona
 ```
@@ -87,6 +97,29 @@ search_videos (downloader.py:262)
   │ parse JSON/linha → normaliza → trunca a 10
   ▼ 200 {resultados: SearchResult[0..10]}
   erro yt-dlp → 502 | timeout → 504 (main.py:171-173)
+```
+
+### Macro flow: watchdog de cookies (cron, sem HTTP)
+```
+cron VPS 0 */6 * * * (baixa-cookie-watchdog.cron:6)
+  │ set -a . ./watchdog.env → flock -n → .venv/bin/python scripts/cookie_watchdog.py
+  ▼
+main (cookie_watchdog.py:193-264)
+  │ test_url = --url (sobrescreve) ou env BAIXA_WATCHDOG_TEST_URL (:231)
+  │ ausente → exit 2
+  ▼
+asyncio.run(download_audio(test_url, "mp3", "watchdog")) (cookie_watchdog.py:240)
+  │ ok  → cleanup_task_files(temp_dir) + silêncio → exit 0 (:262-264)
+  │ erro→ stderr bruto → classificar_erro (4 categorias, prioridade :168-190)
+  │       stderr sanitizado: sanitize_log_text + _sanitizar_segredos (:243)
+  ▼
+enviar_notificacao_telegram
+  │ montar_mensagem (DIAGNOSTICOS_POR_CATEGORIA + PASSOS_POR_CATEGORIA,
+  │   bot-check enriquecido com _cookies_tem_login)
+  │ httpx.post api.telegram.org/bot<token>/sendMessage timeout 10s (:143-155)
+  │ falha de envio → sanitizada no log → exit 1
+  ▼
+exit 1
 ```
 
 ## Related documents
