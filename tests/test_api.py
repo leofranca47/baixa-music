@@ -336,6 +336,105 @@ async def test_status_endpoint_all_states():
 
 
 @pytest.mark.anyio
+async def test_task_status_transitions_pending_processing_completed():
+    import asyncio
+    from app.main import active_downloads
+
+    release = asyncio.Event()
+    seen_during_download = {}
+
+    async def slow_download(url, audio_format, task_id):
+        seen_during_download["status"] = active_downloads[task_id]["status"]
+        await release.wait()
+        fake_temp_dir = tempfile.mkdtemp()
+        fake_file = os.path.join(fake_temp_dir, "transition.mp3")
+        with open(fake_file, "wb") as f:
+            f.write(b"data")
+        return DownloadResult(
+            task_id=task_id,
+            title="Transition",
+            file_path=fake_file,
+            format=audio_format,
+            temp_dir=fake_temp_dir,
+        )
+
+    with patch("app.main.download_audio", side_effect=slow_download):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/convert", json={
+                "url": "https://www.youtube.com/watch?v=transition",
+                "format": "mp3",
+            })
+            assert response.status_code == 202
+            data = response.json()
+            task_id = data["task_id"]
+
+            # Logo após o 202 a tarefa ainda não concluiu (pending ou já
+            # agendada como processing).
+            assert active_downloads[task_id]["status"] in (
+                TaskStatus.pending,
+                TaskStatus.processing,
+            )
+
+            await asyncio.sleep(0)
+            # Worker iniciou: processing, e o status endpoint reflete isso.
+            assert active_downloads[task_id]["status"] == TaskStatus.processing
+            processing = await client.get(data["status_url"])
+            assert processing.status_code == 200
+            assert processing.json() == {"task_id": task_id, "status": "processing"}
+            assert seen_during_download["status"] == TaskStatus.processing
+
+            release.set()
+            final = await _wait_for_terminal_status(client, data["status_url"])
+            assert final == {
+                "task_id": task_id,
+                "status": "completed",
+                "download_url": f"/api/download/{task_id}",
+            }
+
+
+@pytest.mark.anyio
+async def test_task_status_transitions_pending_processing_failed():
+    import asyncio
+    from app.main import active_downloads
+    from app.downloader import DownloaderError
+
+    release = asyncio.Event()
+    seen_during_download = {}
+
+    async def slow_failing_download(url, audio_format, task_id):
+        seen_during_download["status"] = active_downloads[task_id]["status"]
+        await release.wait()
+        raise DownloaderError("erro tecnico", stderr="ERROR: full stderr detail")
+
+    with patch("app.main.download_audio", side_effect=slow_failing_download):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post("/api/convert", json={
+                "url": "https://www.youtube.com/watch?v=transition-fail",
+                "format": "mp3",
+            })
+            assert response.status_code == 202
+            data = response.json()
+            task_id = data["task_id"]
+
+            assert active_downloads[task_id]["status"] in (
+                TaskStatus.pending,
+                TaskStatus.processing,
+            )
+
+            await asyncio.sleep(0)
+            assert active_downloads[task_id]["status"] == TaskStatus.processing
+            assert seen_during_download["status"] == TaskStatus.processing
+
+            release.set()
+            final = await _wait_for_terminal_status(client, data["status_url"])
+            assert final["status"] == "failed"
+            assert final["error_message"] == (
+                "Não foi possível baixar este vídeo agora. Tente outro link."
+            )
+            assert "full stderr detail" not in str(final)
+
+
+@pytest.mark.anyio
 async def test_status_endpoint_unknown_task_returns_404():
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get("/api/status/nao-existe")
