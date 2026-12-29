@@ -267,6 +267,24 @@ def test_falha_no_envio_loga_sanitizado_e_retorna_1(
     assert chat_id not in caplog.text
 
 
+def test_envio_nao_loga_token_do_telegram(telegram_env, caplog):
+    token, chat_id = telegram_env
+    caplog.set_level(logging.DEBUG)
+
+    def fake_post(url, **kwargs):
+        # Simula o logger INFO do httpx, que inclui a URL com o token.
+        logging.getLogger("httpx").info("HTTP Request: POST %s", url)
+        logging.getLogger("httpcore").info("request %s", url)
+        return _resposta_ok()
+
+    with patch("scripts.cookie_watchdog.httpx.post", side_effect=fake_post):
+        exit_code = main(["--enviar-teste"])
+
+    assert exit_code == 0
+    assert token not in caplog.text
+    assert chat_id not in caplog.text
+
+
 def test_logs_e_notificacao_nao_vazam_valores_de_cookies(
     telegram_env, monkeypatch, tmp_path, caplog
 ):

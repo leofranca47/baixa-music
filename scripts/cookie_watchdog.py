@@ -215,6 +215,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
     )
+    # O cliente httpx loga a URL completa em INFO, o que inclui o token do
+    # bot no caminho (/bot<token>/sendMessage) — nunca logar segredos (RNF-01).
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
     if args.enviar_teste:
         try:
