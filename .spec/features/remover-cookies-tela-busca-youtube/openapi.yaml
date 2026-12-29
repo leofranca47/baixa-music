@@ -1,0 +1,292 @@
+openapi: 3.1.0
+info:
+  title: Baixa YouTube API
+  version: 1.1.0
+  description: |
+    Superfície completa da API após a feature `remover-cookies-tela-busca-youtube`.
+
+    - CT-01 (NOVO): `GET /api/search?q=<termo>` — busca síncrona por nome via yt-dlp
+      (`ytsearch10:`, extração flat, timeout de 30s).
+    - CT-02/CT-03/CT-04 (inalterados): `POST /api/convert`, `GET /api/status/{task_id}`,
+      `GET /api/download/{task_id}`.
+    - CT-05 (REMOVIDO): `POST /api/cookies` não existe mais — qualquer chamada responde
+      404 (RF-03). Cookies permanecem como configuração de servidor via env
+      (`BAIXA_COOKIES_FILE` com precedência, senão `YTDLP_COOKIES_FILE` — RF-05).
+
+    Regras transversais: mensagens ao usuário em pt-BR (RNF-06); stderr técnico do
+    yt-dlp jamais aparece na resposta HTTP — somente em log sanitizado (RNF-02).
+servers:
+  - url: https://baixa.lgfsoft.com.br
+    description: Produção (VPS baixa-vps, uvicorn 1 worker)
+  - url: http://127.0.0.1:8000
+    description: Desenvolvimento local
+paths:
+  /:
+    get:
+      summary: Serve a SPA (index.html)
+      operationId: getIndex
+      responses:
+        "200":
+          description: HTML da interface.
+          content:
+            text/html:
+              schema:
+                type: string
+        "404":
+          description: Interface não encontrada.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/convert:
+    post:
+      summary: Inicia a conversão de um vídeo em áudio (CT-02, inalterado)
+      description: |
+        Cria uma tarefa assíncrona (status inicial `pending`) e responde 202 imediatamente.
+        O cliente faz polling em `GET /api/status/{task_id}`.
+      operationId: convertVideo
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConvertRequest"
+      responses:
+        "202":
+          description: Tarefa aceita.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConvertAcceptedResponse"
+        "422":
+          description: Payload inválido (URL sem http/https, formato inexistente).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidationError"
+  /api/status/{task_id}:
+    get:
+      summary: Consulta o status de uma tarefa (CT-03, inalterado)
+      operationId: getTaskStatus
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: UUID da tarefa retornado pelo POST /api/convert.
+      responses:
+        "200":
+          description: Estado atual da tarefa.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskStatusResponse"
+        "404":
+          description: Tarefa não encontrada (ou já expirada após o download).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/download/{task_id}:
+    get:
+      summary: Baixa o arquivo de áudio concluído (CT-04, inalterado)
+      description: |
+        FileResponse attachment. Após o stream, a tarefa é removida do store e o
+        temp_dir apagado — segunda chamada responde 404.
+      operationId: downloadFile
+      parameters:
+        - name: task_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: UUID da tarefa em status `completed`.
+      responses:
+        "200":
+          description: "Arquivo de áudio (attachment). Media type conforme o formato: audio/mpeg (mp3), audio/mp4 (m4a) ou audio/wav (wav)."
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: Tarefa não encontrada, não concluída ou arquivo físico ausente.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /api/search:
+    get:
+      summary: Busca vídeos do YouTube por nome (CT-01, NOVO)
+      description: |
+        Executa o yt-dlp em subprocesso (args explícitos, `shell=False`) com o
+        prefixo de busca `ytsearch10:<termo>` e extração flat — sem baixar áudio/vídeo
+        (RF-07). Retorna no máximo 10 itens (RF-08). Timeout de 30s no backend (RNF-03);
+        ao exceder, responde 504 amigável. Em falha do yt-dlp, responde 502 amigável —
+        stderr técnico somente no log sanitizado (RF-09, RNF-02).
+      operationId: searchVideos
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+          description: Termo de busca (não pode ser vazio/somente espaços; máximo 200 caracteres).
+      responses:
+        "200":
+          description: |
+            Lista de 0 a 10 resultados. Sem correspondência responde 200 com
+            `resultados` vazio (RF-10).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchResponse"
+              example:
+                resultados:
+                  - video_id: jNQXAC9IVRw
+                    url: https://www.youtube.com/watch?v=jNQXAC9IVRw
+                    titulo: Me at the zoo
+                    canal: jawed
+                    duracao_segundos: 19
+                    thumbnail_url: https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg
+                    visualizacoes: 350000000
+        "422":
+          description: Termo vazio/somente espaços ou acima de 200 caracteres.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                detail: Digite um termo para buscar.
+        "502":
+          description: yt-dlp falhou na busca (mensagem amigável pt-BR; stderr só no log).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                detail: Não foi possível buscar agora. Tente novamente em instantes.
+        "504":
+          description: Busca excedeu o timeout de 30s do backend.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+              example:
+                detail: A busca demorou demais. Tente um termo mais específico.
+components:
+  schemas:
+    AudioFormat:
+      type: string
+      enum: [mp3, m4a, wav]
+      description: Formato de áudio da conversão (default mp3).
+    TaskStatus:
+      type: string
+      enum: [pending, processing, completed, failed]
+      description: Ciclo de vida da tarefa — pending → processing → completed | failed.
+    ConvertRequest:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+          description: URL do vídeo (deve iniciar com http:// ou https://).
+          examples:
+            - https://www.youtube.com/watch?v=jNQXAC9IVRw
+        format:
+          $ref: "#/components/schemas/AudioFormat"
+    ConvertAcceptedResponse:
+      type: object
+      required: [task_id, status_url]
+      properties:
+        task_id:
+          type: string
+          description: UUID da tarefa criada.
+        status_url:
+          type: string
+          description: Caminho relativo para polling do status.
+          examples:
+            - /api/status/9a3ef711-a86e-420e-89d5-b15dba4d9b64
+    TaskStatusResponse:
+      type: object
+      required: [task_id, status]
+      properties:
+        task_id:
+          type: string
+        status:
+          $ref: "#/components/schemas/TaskStatus"
+        download_url:
+          type: [string, "null"]
+          description: Presente somente quando status é completed.
+        error_message:
+          type: [string, "null"]
+          description: Presente somente quando status é failed; mensagem amigável pt-BR.
+    SearchResult:
+      type: object
+      required: [video_id, url, titulo, canal, thumbnail_url]
+      properties:
+        video_id:
+          type: string
+          description: ID do vídeo no YouTube.
+        url:
+          type: string
+          format: uri
+          description: URL canônica do vídeo.
+        titulo:
+          type: string
+          description: Título do vídeo.
+        canal:
+          type: string
+          description: Nome do canal.
+        duracao_segundos:
+          type: [integer, "null"]
+          minimum: 0
+          description: Duração em segundos (normalizada de "3:45" quando o yt-dlp devolve string).
+        thumbnail_url:
+          type: string
+          format: uri
+          description: URL da miniatura.
+        visualizacoes:
+          type: [integer, "null"]
+          minimum: 0
+          description: Visualizações quando o yt-dlp fornecer (opcional).
+    SearchResponse:
+      type: object
+      required: [resultados]
+      properties:
+        resultados:
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/SearchResult"
+      description: 0 a 10 resultados (RF-08).
+    Error:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          type: string
+          description: Mensagem amigável em pt-BR voltada ao usuário.
+    ValidationError:
+      type: object
+      required: [detail]
+      properties:
+        detail:
+          type: array
+          items:
+            type: object
+            required: [loc, msg, type]
+            properties:
+              loc:
+                type: array
+                items:
+                  type: string
+              msg:
+                type: string
+              type:
+                type: string
+      description: Erro de validação automático do FastAPI/Pydantic (422).
