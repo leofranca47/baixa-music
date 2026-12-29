@@ -84,6 +84,25 @@ pytest
 
 ---
 
+## 🤖 Execução automatizada (ralph)
+
+O projeto usa o orquestrador de fases **ralph** para implementação automática (uma sessão por fase, gates mecânicos, um commit por fase concluída). O wrapper `./ralph.sh` na raiz **sempre** invoca o ralph de `~/.config/opencode/scripts/ralph.sh` com os defaults do projeto:
+
+- **Engine:** `opencode`
+- **Modelo:** `vercel/deepseek/deepseek-v4.1-flash-1214`
+- **Testes (gate 2):** `pytest tests/`
+- **Dashboard:** painel ao vivo no terminal (`--dashboard`)
+
+```bash
+# Executar as fases planejadas de uma feature
+./ralph.sh .spec/features/corrigir-baixa-musicas-na-vps/PHASES.md
+
+# Com opções extras (repassadas ao ralph)
+./ralph.sh --from 3 --keep-going .spec/features/corrigir-baixa-musicas-na-vps/PHASES.md
+```
+
+---
+
 ## 📡 API Endpoints
 
 - `GET /`: Serve a interface web interativa.
