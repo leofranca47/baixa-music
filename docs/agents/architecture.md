@@ -17,7 +17,8 @@ baixa-youtube/
 │   │                        #   sanitização de log, timeout de busca, cleanup
 │   ├── schemas.py           # modelos Pydantic (ConvertRequest/SearchResult/TaskStatusResponse, enums)
 │   └── static/
-│       └── index.html       # SPA única (Tailwind CDN + JS vanilla, polling 1500ms, busca por termo)
+│       └── index.html       # SPA única (Tailwind CDN + JS vanilla, polling 1500ms, busca por termo,
+│                            #   scroll suave ao card de status ao iniciar conversão index.html:387)
 ├── tests/                   # pytest (51 testes: 31 test_api.py + 20 test_downloader.py)
 ├── pytest.ini               # pythonpath=., asyncio_mode=auto
 ├── requirements.txt         # manifest único runtime+testes, floors de versão
@@ -31,7 +32,7 @@ baixa-youtube/
 | `app/main.py` | Rotas HTTP, ciclo de vida da tarefa, task store `active_downloads`, mensagens pt-BR fixas, logging formatado, cleanup pós-download | Montagem do comando yt-dlp, validação de cookies |
 | `app/downloader.py` | Comando yt-dlp (args explícitos, `shell=False`) para download e busca, subprocesso asyncio com timeout/kill, resolução de cookies via env, `sanitize_log_text`, normalização de resultados, cleanup de temp_dir | Rotas HTTP, schemas de resposta |
 | `app/schemas.py` | Enums `AudioFormat`/`TaskStatus`, validação de payload (`ConvertRequest`), invariantes de status (`TaskStatusResponse`), `SearchResult`/`SearchResponse` (max 10), `ConvertResponse` legado obsoleto | Execução de download, orquestração |
-| `app/static/` | SPA index.html (polling 1500ms, busca, colar URL) | Lógica de negócio |
+| `app/static/` | SPA index.html (polling 1500ms, busca, colar URL, scroll suave ao card de status em `startConversion` — ambos os pontos de entrada convergem: botão de busca `index.html:314` e submit do form `index.html:443-449`) | Lógica de negócio |
 | `tests/` | Cobertura de rotas, schemas, subprocesso, busca, logging seguro, 404 da rota de cookies removida | — |
 
 ### External integration points

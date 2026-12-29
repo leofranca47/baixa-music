@@ -40,6 +40,7 @@ Sem linter — convenções observadas no código (sem enforcement automatizado)
 - stderr técnico NUNCA vai para a resposta HTTP: cliente recebe `FRIENDLY_ERROR_MESSAGE` fixo pt-BR; stderr sanitizado só no log (`app/main.py`).
 - Logs sanitizados: caminhos de cookies → `[cookies]`, valores → `[cookie]` (`app/downloader.py`).
 - Background tasks: `asyncio.create_task` com referência forte em `_background_tasks` (`app/main.py`).
+- SPA vanilla JS (`app/static/index.html`): `startConversion()` rola suavemente até o card de status via `statusCard.scrollIntoView({behavior:'smooth', block:'start'})` logo após `showStatus('loading',...)` (`index.html:387`) — cobre os 2 pontos de entrada (botão Baixar dos resultados e submit do form), ambos convergem em `startConversion`.
 - Testes: pytest-asyncio (`asyncio_mode=auto`), httpx `AsyncClient` com `ASGITransport` in-process, `unittest.mock` (`tests/`).
 
 Detalhes: [docs/agents/coding_guidelines.md](docs/agents/coding_guidelines.md).
