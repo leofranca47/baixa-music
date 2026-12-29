@@ -138,3 +138,15 @@ O erro é exatamente o mesmo da tarefa `9a3ef711`; o PO token foi gerado normalm
 
 - Correção em T02 (fora do escopo de T01): o Leonardo deve reexportar os cookies de um navegador **logado** no YouTube e substituir manualmente `cookies.txt` na VPS (config de servidor), preservando o suporte via env (`BAIXA_COOKIES_FILE`/`YTDLP_COOKIES_FILE`).
 - Sem alteração de código nesta fase; nenhum arquivo de produção na VPS foi modificado (cópias de teste ficaram apenas em `/tmp/diag_baixa` e foram removidas).
+
+## 5. Pós-correção (T02 — validado em 2026-12-29, 13:01–13:02 `-03:00`)
+
+- **Causa atendida:** hipótese 2 (sessão Google/YouTube dos cookies expirada/invalidada), conforme seção 3.
+- **Correção aplicada:** cookies reexportados de um navegador logado no YouTube (conferido `"LOGGED_IN":true` e `/account` respondendo 200 antes da troca) e substituído manualmente `/opt/projects/baixa-music/cookies.txt` na VPS (`root:root`, modo `600`), sem registrar valores no repositório/log. Nenhuma alteração de código no repo, nenhuma mudança de versão do yt-dlp (`2026.12.12`), PO token (`bgutil` 2.0.2) ou flags de `download_audio` foi necessária.
+- **Serviço reiniciado:** `systemctl restart baixa-music`; `systemctl is-active` = `active`; comando inalterado `/opt/projects/baixa-music/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 9005` com **1 worker** (um único processo uvicorn, PID `2286465` — RNF-04).
+- **Validação do download (RF-02):**
+  - `POST http://127.0.0.1:9005/api/convert` com `{"url":"https://www.youtube.com/watch?v=jNQXAC9IVRw","format":"mp3"}` → **HTTP 202**, `task_id` `1ceee151-be9a-4e54-ae0c-b8c001690e3f`, `status_url` `/api/status/1ceee151-be9a-4e54-ae0c-b8c001690e3f`.
+  - `GET /api/status/1ceee151-be9a-4e54-ae0c-b8c001690e3f` → `{"task_id":"1ceee151-be9a-4e54-ae0c-b8c001690e3f","status":"completed","download_url":"/api/download/1ceee151-be9a-4e54-ae0c-b8c001690e3f"}` (`download_url` não-nulo).
+  - `GET /api/download/1ceee151-be9a-4e54-ae0c-b8c001690e3f` → HTTP 200, `content-type: audio/mpeg`, 230602 bytes; `ffprobe` confirmou `format_name=mp3`, duração `18.99s` (arquivo de áudio válido). Arquivo temporário de validação removido em seguida.
+  - `journalctl -u baixa-music` pós-restart sem erros de download (`POST /api/convert 202`, `GET /api/status 200`, `GET /api/download 200`).
+- **Escopo preservado:** o backup `cookies.txt.valido` permanece no servidor apenas até a limpeza de artefatos de upload prevista para a fase final (T13/RF-06); nesta fase ele não foi utilizado (o `cookies.txt` novo tem sessão logada).
