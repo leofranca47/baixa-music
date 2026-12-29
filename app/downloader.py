@@ -84,10 +84,6 @@ async def download_audio(url: str, audio_format: str, task_id: str) -> DownloadR
         "--extract-audio",
         "--audio-format", audio_format,
         "--audio-quality", "0",
-        # fetch_pot=always: sessão anônima também negocia PO token com o
-        # provider bgutil (docker em 127.0.0.1:4416), contornando o bot-check
-        # que o YouTube aplica a IPs de datacenter.
-        "--extractor-args", "youtube:player_client=tv,android,web;fetch_pot=always",
         # O YouTube exige resolução de desafios JS (nsig/PO token); sem um
         # runtime JS a extração do cliente web falha ou perde formatos.
         "--js-runtimes", "node",
@@ -95,6 +91,17 @@ async def download_audio(url: str, audio_format: str, task_id: str) -> DownloadR
         "--fragment-retries", "3",
         "--no-warnings",
         "-o", os.path.join(temp_dir, "%(title)s.%(ext)s"),
+    ]
+
+    # Player clients selecionáveis via ambiente; sem a variável, o default
+    # atual permanece. fetch_pot=always segue sempre concatenado: sessão
+    # anônima negocia PO token com o provider bgutil (docker em
+    # 127.0.0.1:4416), contornando o bot-check que o YouTube aplica a IPs
+    # de datacenter.
+    player_clients = os.environ.get("BAIXA_PLAYER_CLIENTS") or "tv,android,web"
+    cmd += [
+        "--extractor-args",
+        f"youtube:player_client={player_clients};fetch_pot=always",
     ]
 
     # Cookies de sessão autenticada contornam bloqueios de IP de datacenter

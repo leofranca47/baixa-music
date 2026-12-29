@@ -329,6 +329,76 @@ async def test_download_audio_baixa_cookies_file_missing_no_flag(tmp_path, monke
         cleanup_task_files(result.temp_dir)
 
 
+@pytest.mark.anyio
+async def test_download_audio_uses_baixa_player_clients_env(monkeypatch):
+    # BAIXA_PLAYER_CLIENTS definida deve selecionar player_client no --extractor-args,
+    # mantendo fetch_pot=always concatenado.
+    monkeypatch.setenv("BAIXA_PLAYER_CLIENTS", "web_safari,mweb")
+    monkeypatch.delenv("BAIXA_COOKIES_FILE", raising=False)
+    monkeypatch.delenv("BAIXA_PROXY_URL", raising=False)
+    monkeypatch.setattr("app.downloader.YTDLP_COOKIES_FILE", "/caminho/que/nao/existe.txt")
+
+    fake_proc = MagicMock()
+    fake_proc.returncode = 0
+    fake_proc.communicate = AsyncMock(return_value=(b"", b""))
+
+    with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
+        async def side_effect(*cmd, **kwargs):
+            for i, arg in enumerate(cmd):
+                if arg == "-o":
+                    out_dir = os.path.dirname(cmd[i + 1])
+                    with open(os.path.join(out_dir, "My Song.mp3"), "wb") as f:
+                        f.write(b"data")
+                    break
+            return fake_proc
+
+        mock_exec.side_effect = side_effect
+
+        result = await download_audio("https://www.youtube.com/watch?v=123", "mp3", "task-clients")
+        cmd = list(mock_exec.call_args[0])
+
+        assert "--extractor-args" in cmd
+        extractor_args = cmd[cmd.index("--extractor-args") + 1]
+        assert "player_client=web_safari,mweb" in extractor_args
+        assert "fetch_pot=always" in extractor_args
+        cleanup_task_files(result.temp_dir)
+
+
+@pytest.mark.anyio
+async def test_download_audio_default_player_clients_without_env(monkeypatch):
+    # Sem BAIXA_PLAYER_CLIENTS o default atual player_client=tv,android,web é preservado,
+    # com fetch_pot=always.
+    monkeypatch.delenv("BAIXA_PLAYER_CLIENTS", raising=False)
+    monkeypatch.delenv("BAIXA_COOKIES_FILE", raising=False)
+    monkeypatch.delenv("BAIXA_PROXY_URL", raising=False)
+    monkeypatch.setattr("app.downloader.YTDLP_COOKIES_FILE", "/caminho/que/nao/existe.txt")
+
+    fake_proc = MagicMock()
+    fake_proc.returncode = 0
+    fake_proc.communicate = AsyncMock(return_value=(b"", b""))
+
+    with patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as mock_exec:
+        async def side_effect(*cmd, **kwargs):
+            for i, arg in enumerate(cmd):
+                if arg == "-o":
+                    out_dir = os.path.dirname(cmd[i + 1])
+                    with open(os.path.join(out_dir, "My Song.mp3"), "wb") as f:
+                        f.write(b"data")
+                    break
+            return fake_proc
+
+        mock_exec.side_effect = side_effect
+
+        result = await download_audio("https://www.youtube.com/watch?v=123", "mp3", "task-default-clients")
+        cmd = list(mock_exec.call_args[0])
+
+        assert "--extractor-args" in cmd
+        extractor_args = cmd[cmd.index("--extractor-args") + 1]
+        assert "player_client=tv,android,web" in extractor_args
+        assert "fetch_pot=always" in extractor_args
+        cleanup_task_files(result.temp_dir)
+
+
 def _make_search_proc(stdout=b"", stderr=b"", returncode=0):
     proc = MagicMock()
     proc.returncode = returncode
